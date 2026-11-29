@@ -61,7 +61,8 @@ from defusedxml.ElementTree import iterparse as _xml_iterparse
 from . import netex_motis_repair
 
 # Bumped whenever the output changes, so cached conversions are redone.
-CONVERTER_VERSION = 6
+# 7 (2026-11-29): a base file's Lines name only its own Operators.
+CONVERTER_VERSION = 7
 
 _CHUNK = 8 * 1024 * 1024
 # A ServiceCalendarFrame larger than this is converted from a temporary file,
@@ -746,7 +747,20 @@ class _ZipPass:
     def finish(self) -> bool:
         """Write the held members; True if anything changed. The shared ones
         are renamed as base files when a line file names a DayType only they
-        define (NMBS: every line file's calendar is in common.xml)."""
+        define (NMBS: every line file's calendar is in common.xml).
+
+        A base file's Lines name no Operator of another base file: nigiri
+        reads the base files one by one, each seeing only those read before
+        it, in an order their names do not fix (`load_timetable`: only names
+        holding SITE, SERVICECALENDAR, COMMON, RESOURCE or SERVICE come
+        first), and the first base file it cannot read stops the whole import
+        (`failed to parse base`). Production, 27 November 2026: NMBS's export
+        added 15 course-less files of one Line each (`line-gr:nmbssncb:132.xml`,
+        …), read as base files beside common.xml, which defines the zip's only
+        Operator; given it, their Lines named an Operator nigiri had not read
+        yet, and eu19's import stopped (`"operätor" key "nmbssncb" not found`).
+        No course names those Lines; a line file still names a base file's
+        Operator, since every base file is read before it."""
         lines = _line_source(self.zin, self.homes)
         as_base = bool(self.foreign & self.shared_day_types)
         operators = netex_motis_repair.OperatorContext(
@@ -755,9 +769,12 @@ class _ZipPass:
             if self.operators_known and len(self.operators) == 1
             else None,
         )
+        # A base file: its own Operators only.
+        base_operators = netex_motis_repair.OperatorContext(only=operators.only)
         for held in self.held:
             name = held.info.filename
-            if as_base and held.shared:
+            base = as_base and held.shared
+            if base:
                 name = netex_motis_repair.base_file_name(name)
                 self.stats.base_files.append(held.info.filename)
             if not held.raw:
@@ -765,7 +782,8 @@ class _ZipPass:
                 continue
             with self.zout.open(name, "w", force_zip64=True) as fout:
                 data = held.path.read_bytes()
-                self.changed |= _write_member(fout, data, lines, self.stats, self.work, operators)
+                context = base_operators if base else operators
+                self.changed |= _write_member(fout, data, lines, self.stats, self.work, context)
         return self.changed or bool(self.stats.base_files)
 
     def _path(self) -> Path:
