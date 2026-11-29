@@ -748,6 +748,63 @@ def test_nmbs_lines_get_rail_and_the_operator_of_the_shared_file(tmp_path: Path)
     assert stats.repairs.operators_given == 1
 
 
+def _line_only_file(line_id: str, organisations: str = "") -> bytes:
+    """NMBS since November 2026: a course-less file holding one Line and nothing else
+    (`line-gr:nmbssncb:132.xml`), with neither mode nor operator."""
+    resources = (
+        f"<ResourceFrame id='r9'><organisations>{organisations}</organisations></ResourceFrame>"
+        if organisations
+        else ""
+    )
+    return _publication(
+        f"{resources}<ServiceFrame id='sf9'><lines><Line id='{line_id}' version='any'>"
+        "<Name>Bruxelles -- Liège</Name><ShortName>IC</ShortName></Line></lines></ServiceFrame>"
+    )
+
+
+def test_a_base_file_names_no_operator_of_another_base_file(tmp_path: Path) -> None:
+    """Production, 27 November 2026: NMBS's export added 15 course-less files of one
+    Line each, read as base files beside common.xml, which defines the zip's only
+    Operator. Given it, their Lines named an Operator of another base file; nigiri
+    reads base files one by one, each seeing only those read before it, in an order
+    their names do not fix, and the first it cannot read stops the whole import
+    ("operätor" key "nmbssncb" not found). A base file now names its own Operators
+    only; a line file still names the base file's."""
+    members = {
+        "line-1.xml": _nmbs_line_file(),
+        "line-gr-9.xml": _line_only_file("L9"),
+        "line-gr-8.xml": _line_only_file("L8", "<Operator id='nmbssncb'/>"),
+        "common.xml": _common(),
+    }
+    dest = tmp_path / "out" / "nmbs.zip"
+    dest.parent.mkdir()
+
+    stats = nc.convert_zip(_zip(tmp_path / "nmbs.zip", members), dest)
+    assert stats is not None
+    with zipfile.ZipFile(dest) as z:
+        assert sorted(z.namelist()) == [
+            "_1_1_SCHWEIZ_common.xml",
+            "_1_1_SCHWEIZ_line-gr-8.xml",
+            "_1_1_SCHWEIZ_line-gr-9.xml",
+            "line-1.xml",
+        ]
+        lonely = z.read("_1_1_SCHWEIZ_line-gr-9.xml")
+        own = z.read("_1_1_SCHWEIZ_line-gr-8.xml")
+        line = z.read("line-1.xml")
+    # Read alone, as nigiri may read it first: nothing it cannot resolve.
+    assert b"<additionalOperators" not in lonely
+    assert _motis_problems(lonely) == []
+    assert b"<ShortName>IC</ShortName><TransportMode>rail</TransportMode></Line>" in lonely
+    # A base file defining the Operator itself still names it.
+    assert b'<additionalOperators><OperatorRef ref="nmbssncb"/></additionalOperators>' in own
+    assert _motis_problems(own) == []
+    # A line file is read after every base file: it names common.xml's Operator.
+    assert b'<additionalOperators><OperatorRef ref="nmbssncb"/></additionalOperators>' in line
+    assert stats.repairs.operators_given == 2
+    assert sorted(stats.base_files) == ["common.xml", "line-gr-8.xml", "line-gr-9.xml"]
+    assert nc.CONVERTER_VERSION >= 7  # cached copies made before are made again
+
+
 def test_no_operator_is_guessed_when_the_zip_has_several(tmp_path: Path) -> None:
     common = _common().replace(
         b"<Operator id='nmbssncb'/>", b"<Operator id='a'/><Operator id='b'/>"

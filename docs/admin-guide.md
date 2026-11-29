@@ -2664,6 +2664,17 @@ size is 512 MB, which also covers Trenitalia's file (about 426 MB).
 
 An operator is added only when MOTIS will find it, in the same file or in a
 base file, because MOTIS drops the whole file on an operator it cannot find.
+**A base file itself names only its own operators** (since 29 Nov 2026):
+MOTIS reads the base files one by one, each seeing only those read before
+it, in an order their names do not fix, and a base file it cannot read stops
+the whole import (below). On 27 Nov NMBS's export added 15 files holding one
+Line and no train (`line-gr:nmbssncb:132.xml`, …); read as base files beside
+`common.xml`, which defines NMBS's only operator, their Lines had been given
+that operator, and the eu19 rebuild failed with
+`"…netex::operätor" key "nmbssncb" not found` and `motis import failed:
+exit 1`. No train runs on those Lines; the line files still get the operator
+of `common.xml`. The next rebuild makes the NMBS copy again (converter
+version 7), nothing to delete by hand.
 A file over 512 MB inside a feed's zip is not repaired, and a feed with base
 files of its own (SBB) is never rewritten.
 

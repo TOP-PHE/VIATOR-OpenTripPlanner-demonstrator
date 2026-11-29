@@ -1583,7 +1583,10 @@ A Line without `TransportMode` gets
 `rail` (or `bus` by its ShortName), else route type 1700 (OTHER); a Line's own `OperatorRef` is
 copied into `additionalOperators`, the only place nigiri reads a Line's operator, and an
 operator-less Line gets the zip's only Operator, provided nigiri can resolve it (same file or
-base file; a line file needing a base file's Operator is held until the end). **Traps:** nigiri resolves references
+base file; a line file needing a base file's Operator is held until the end; a base file's own
+Lines name only its own Operators, since nigiri reads base files one by one, each seeing only
+those before it, in an order their names do not fix: NMBS's one-Line course-less files of
+27 Nov 2026 stopped eu19's import, `_ZipPass.finish`). **Traps:** nigiri resolves references
 only within a file or its base files (`SCHWEIZ` + `_1_1_`), so a zip with base files is never
 repaired; a base file that fails to parse aborts the whole import (`failed to parse base`), so
 renaming stays tied to a measured dependency; a course whose pattern is not in its own file is

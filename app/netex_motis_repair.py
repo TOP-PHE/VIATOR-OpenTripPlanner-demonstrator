@@ -209,8 +209,10 @@ LineSource = Callable[[bytes], "LineCopy | None"]
 @dataclass
 class OperatorContext:
     """What a member's Lines may name as their operator besides the file's
-    own Operators: those of the zip's base files (visible to every file), and
-    the zip's only Operator when it defines exactly one."""
+    own Operators: those of the zip's base files (visible to every file that
+    is not one; a base file sees only the base files nigiri read before it,
+    in an order their names do not fix, so it gets none of them), and the
+    zip's only Operator when it defines exactly one."""
 
     reachable: set[bytes] = field(default_factory=set)
     only: bytes | None = None
@@ -378,8 +380,10 @@ def _give_lines_their_operator(
     had none) and NMBS's; SBB's, SI-NAP's, Trenitalia's and Italo's courses
     name theirs. Such a Line gets an `additionalOperators` naming it; a Line
     with no operator gets the zip's only Operator (NMBS). Only an Operator
-    MOTIS will find, in the file or in a base file: it drops the whole file
-    on one it cannot resolve."""
+    MOTIS will find, in the file or in a base file (for a base file, in the
+    file only: `netex_calendar._ZipPass.finish`): it drops the whole file on
+    one it cannot resolve, and the whole import when the file is a base
+    file."""
     if _LINE_START not in data:
         return data
     reachable = operator_ids(data) | (operators.reachable if operators else set())
