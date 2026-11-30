@@ -56,13 +56,27 @@ SBB's by name only (`SCHWEIZ` + `_1_1_` in the path; its other way,
 files `_1_1_SCHWEIZ_<name>` (`base_file_name`) when a line file names a
 DayType only they define. MOTIS aborts the whole import when a base file
 fails to parse (`failed to parse base`), hence that narrow rule.
+
+Measured 2026-11-30 on ÖBB's export of 29 Nov (416 files): its 1 805
+JourneyMeetings, none with a StaySeated, hold 67 journeys meeting themselves
+and 64 loops in all (coaches passed from train to train over several days, back
+to the first). nigiri reads every `JourneyMeeting`, and every
+`ServiceJourneyInterchange` whose StaySeated is "true" or missing, as a
+stay-seated link, merged across the files of the zip (`get_journey_meetings`),
+then chains the trains they link (`build_seated_trips`) with no check for a
+train already in the chain: on a loop it never ends, and writes a longer
+`ERROR! NOT SORTED` dump to `logs/tt.txt` at each turn, about 2 GiB a minute.
+eu19's import of 29 Nov was stopped twice by the disk guard at
+`tt 94% | obb: Parse Files`, after about 290 GiB. `looping_pairs` picks, over the
+whole zip, the links to remove so that none is left: a journey's link to itself,
+and in each other loop the link a depth-first walk finds closing it.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 # A member larger than this is passed through unrepaired (it is read whole,
@@ -162,6 +176,7 @@ class RepairStats:
     rail_given: int = 0  # Lines without TransportMode
     bus_given: int = 0
     operators_given: int = 0
+    seated_loops_cut: int = 0  # stay-seated links removed so that none loops
     too_large: int = 0
 
     def summary(self) -> str:
@@ -189,6 +204,10 @@ class RepairStats:
                 f"({self.rail_given} rail, {self.bus_given} bus by their name)",
             ),
             (self.operators_given, f"{self.operators_given} lines given their operator"),
+            (
+                self.seated_loops_cut,
+                f"{self.seated_loops_cut} stay-seated links removed that closed a loop",
+            ),
             (self.too_large, f"{self.too_large} files too large to repair"),
         ]
         return ", ".join(text for count, text in parts if count)
@@ -309,9 +328,11 @@ def repair(
     lines: LineSource | None,
     stats: RepairStats,
     operators: OperatorContext | None = None,
+    looping: set[SeatedPair] | None = None,
 ) -> bytes:
     """`data` repaired, or `data` itself when nothing needed it. Without
-    `operators`, a Line gets an operator only from its own file."""
+    `operators`, a Line gets an operator only from its own file. `looping`:
+    the stay-seated links to remove (`looping_pairs` over the whole zip)."""
     own_lines = line_ids(data)
     out = _drop_dangling_parents(data, stats)
     if lines is not None:
@@ -321,9 +342,97 @@ def repair(
     out = _refit_courses(out, stats)
     out = _give_lines_their_mode(out, stats)
     out = _give_lines_their_operator(out, operators, stats)
+    out = _cut_seated_loops(out, looping, stats)
     if out is not data:
         stats.members += 1
     return out
+
+
+# ─────────────────────────── stay-seated links that loop ───────────────────────────
+
+# (FromJourneyRef, ToJourneyRef) of a link MOTIS reads as stay-seated.
+SeatedPair = tuple[bytes, bytes]
+
+_FROM_JOURNEY_RE = re.compile(rb"<FromJourneyRef\b([^>]*)>")
+_TO_JOURNEY_RE = re.compile(rb"<ToJourneyRef\b([^>]*)>")
+_STAY_SEATED_RE = re.compile(rb"<StaySeated\b[^>]*>([^<]*)</StaySeated\s*>")
+_LINK_NEEDLES = (b"<JourneyMeeting", b"<ServiceJourneyInterchange")
+
+
+def _has_links(data: bytes) -> bool:
+    return any(needle in data for needle in _LINK_NEEDLES)
+
+
+def _seated_pair(link: re.Match[bytes]) -> SeatedPair | None:
+    """The journeys a JourneyMeeting or ServiceJourneyInterchange links, when
+    MOTIS reads it as stay-seated: its StaySeated is "true", empty or missing
+    (nigiri `is_true_or_empty`; the NeTEx schema's default is false)."""
+    body = link.group("body") or b""
+    seated = _STAY_SEATED_RE.search(body)
+    if seated is not None and seated.group(1) not in (b"", b"true"):
+        return None
+    src, dst = _FROM_JOURNEY_RE.search(body), _TO_JOURNEY_RE.search(body)
+    a = _value(_REF_RE, src.group(1)) if src else None
+    b = _value(_REF_RE, dst.group(1)) if dst else None
+    return (a, b) if a is not None and b is not None else None
+
+
+def seated_pairs(data: bytes) -> list[SeatedPair]:
+    """The stay-seated links of a member, as MOTIS reads them."""
+    if not _has_links(data):
+        return []
+    return [
+        pair for rx in _LINK_RES for m in rx.finditer(data) if (pair := _seated_pair(m)) is not None
+    ]
+
+
+def looping_pairs(pairs: Iterable[SeatedPair]) -> set[SeatedPair]:
+    """The links to remove so that no stay-seated link leads back to a journey
+    it came from: each link of a journey to itself, then each link that a
+    depth-first walk, in the order of the journeys' ids, finds closing a loop
+    (a back edge). What is left has no loop; the same links give the same
+    result. Links between the same two journeys go together."""
+    drop: set[SeatedPair] = set()
+    out: dict[bytes, list[bytes]] = {}
+    for a, b in sorted(set(pairs)):
+        if a == b:
+            drop.add((a, b))
+        else:
+            out.setdefault(a, []).append(b)
+    on_path, done = set(), set()
+    for root in sorted(out):
+        if root in done:
+            continue
+        on_path.add(root)
+        stack = [(root, iter(out[root]))]
+        while stack:
+            node, ahead = stack[-1]
+            nxt = next(ahead, None)
+            if nxt is None:
+                stack.pop()
+                on_path.discard(node)
+                done.add(node)
+            elif nxt in on_path:
+                drop.add((node, nxt))
+            elif nxt not in done:
+                on_path.add(nxt)
+                stack.append((nxt, iter(out.get(nxt, ()))))
+    return drop
+
+
+def _cut_seated_loops(data: bytes, looping: set[SeatedPair] | None, stats: RepairStats) -> bytes:
+    if not looping or not _has_links(data):
+        return data
+    edits = [
+        (m.start(), m.end(), b"")
+        for rx in _LINK_RES
+        for m in rx.finditer(data)
+        if _seated_pair(m) in looping
+    ]
+    if not edits:
+        return data
+    stats.seated_loops_cut += len(edits)
+    return _apply(data, edits)
 
 
 # ─────────────────────────── a Line's mode and operator ───────────────────────────

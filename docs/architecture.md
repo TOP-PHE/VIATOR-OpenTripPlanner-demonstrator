@@ -1586,12 +1586,21 @@ operator-less Line gets the zip's only Operator, provided nigiri can resolve it 
 base file; a line file needing a base file's Operator is held until the end; a base file's own
 Lines name only its own Operators, since nigiri reads base files one by one, each seeing only
 those before it, in an order their names do not fix: NMBS's one-Line course-less files of
-27 Nov 2026 stopped eu19's import, `_ZipPass.finish`). **Traps:** nigiri resolves references
+27 Nov 2026 stopped eu19's import, `_ZipPass.finish`). The stay-seated links that close a loop
+are removed: nigiri reads every `JourneyMeeting`, and every `ServiceJourneyInterchange` whose
+`StaySeated` is not `false`, as a stay-seated link, merged over the whole zip, then chains the
+trains with no check for one already in the chain, so on a loop its import never ends and
+`logs/tt.txt` grows by about 2 GiB a minute (ÖBB's export of 29 Nov 2026: 67 journeys meeting
+themselves, 64 loops; eu19's import stopped twice by the disk guard). Members holding such
+links are held until the end, `netex_motis_repair.looping_pairs` picks over the whole zip a
+journey's link to itself and, in each other loop, the link a depth-first walk in id order finds
+closing it, and `_cut_seated_loops` removes those. **Traps:** nigiri resolves references
 only within a file or its base files (`SCHWEIZ` + `_1_1_`), so a zip with base files is never
 repaired; a base file that fails to parse aborts the whole import (`failed to parse base`), so
 renaming stays tied to a measured dependency; a course whose pattern is not in its own file is
 left alone; dropping a course means dropping the journey meetings that name it, or MOTIS aborts
-the whole import.
+the whole import; a loop through a member too large to read whole, or in a zip with base files,
+is not cut.
 
 **Promotion.** On success the graph moves to `graphs/<sid>/<timestamp>/`, `current` is
 repointed, and `_prune_old_graphs(keep=GRAPH_BUILDS_KEPT)` runs. Promote (`POST /api/sessions/<sid>/promote`)
