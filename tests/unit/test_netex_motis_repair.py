@@ -963,8 +963,10 @@ def test_the_build_copy_removes_the_links_that_close_a_loop_across_files(
     links = [p for data in out.values() for p in _nigiri_seated(data)]
     assert not _has_loop(links)
     assert sorted(links) == [("J1", "J2"), ("J2", "J3"), ("J4", "J5")]
-    assert b'id="M0"' not in out["a.xml"] and b'id="M3"' not in out["b.xml"]
-    assert out["c.xml"] == no_loop and out["d.xml"] == no_link  # byte for byte
+    assert b'id="M0"' not in out["a.xml"]
+    assert b'id="M3"' not in out["b.xml"]
+    assert out["c.xml"] == no_loop  # byte for byte
+    assert out["d.xml"] == no_link
     assert all(_motis_problems(data) == [] for data in out.values())
     assert stats.repairs.seated_loops_cut == 2
     assert stats.summary() == "2 stay-seated links removed that closed a loop"
