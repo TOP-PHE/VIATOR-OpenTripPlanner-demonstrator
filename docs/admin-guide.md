@@ -3063,6 +3063,42 @@ docker compose -p viator logs --tail 100 motis-<session id>     # or otp-<sessio
 
 Then start a new run: a failed run is not resumed.
 
+### 6.34 A MOTIS rebuild fills the disk at "tt … Parse Files": stay-seated links that loop (ÖBB)
+
+**Symptom** (29 Nov 2026, eu19): the rebuild ends `failed`, with
+`motis import failed: exit 137` and `stopped by the worker: the free disk space
+fell to 29.6 GB, under BUILD_MIN_FREE_GB=30`. Its last progress line reads
+`tt: […] 94% | obb: Parse Files`: the street steps (`osr`, `adr`) are finished,
+the import is reading the timetables. Freeing space does not help: the second try
+started with 373 GiB free and was stopped the same way after 3 hours, at the same
+point. A whole eu19 graph is about 57 GiB.
+
+**Cause**: MOTIS's log `logs/tt.txt` in the build folder grows by about 2 GiB a
+minute, with the same block again and again: `ERROR! NOT SORTED:
+transport_offset=1, offset=0`, then a longer list of trains each time. MOTIS
+reads every `JourneyMeeting` of a NeTEx file, and every
+`ServiceJourneyInterchange` that does not say `StaySeated` false, as "the
+passenger stays seated" (through coaches passed from one train to another), over
+all the files of the feed, then chains those trains. It never checks that it comes
+back to a train already in the chain, so a loop of such links never ends. ÖBB's
+export of 29 Nov has 1 805 meetings, 67 trains meeting themselves and 64 loops in
+all (coaches circulating over several days and coming back to the first train).
+The build of 5 Nov, on an earlier ÖBB export, went through.
+
+**What VIATOR does** (since 30 Nov 2026): MOTIS's copy of each NeTEx feed loses
+the links that close a loop: a train's link to itself, and in each other loop one
+link, the same one at every build. The others stay, and so do the trains. A
+passenger may have to change where they would have stayed seated. The rebuild log
+says how many: `[viator] netex for MOTIS: obb.zip rewritten (… N stay-seated
+links removed that closed a loop)`. The next rebuild makes the copies again
+(converter version 8); there is nothing to delete by hand. A file over 512 MB in a
+feed's zip, and a feed with base files of its own (SBB), are not checked.
+
+**To check a feed by hand**: an import of that feed alone shows it within
+minutes (`Debug working docs/obbtest_run.py` runs ÖBB's `tt` step alone in the
+worker, with its own limits); `Debug working docs/diag_obb_seated_links.py` lists
+a copy's stay-seated links and the loops left.
+
 ## 7. Rollback
 
 If a deploy breaks production, roll back in under a minute:

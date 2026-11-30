@@ -71,6 +71,7 @@ def _doc(
     route_view: str | None = None,
     service_extra: str = "",
     calendar: str | None = None,
+    interchanges: str = "",
 ) -> bytes:
     view = (
         f'<RouteView><LineRef ref="{line_ref}"/></RouteView>' if route_view is None else route_view
@@ -90,7 +91,9 @@ def _doc(
         "</journeyPatterns></ServiceFrame>"
         f"<SiteFrame id='st'><stopPlaces>{sites}</stopPlaces></SiteFrame>"
         f"<TimetableFrame id='t'><vehicleJourneys>{courses}</vehicleJourneys>"
-        f"<journeyMeetings>{meetings}</journeyMeetings></TimetableFrame>"
+        f"<journeyMeetings>{meetings}</journeyMeetings>"
+        + (f"<journeyInterchanges>{interchanges}</journeyInterchanges>" if interchanges else "")
+        + "</TimetableFrame>"
         "</frames></CompositeFrame></dataObjects></PublicationDelivery>"
     ).encode()
 
@@ -833,3 +836,141 @@ def test_no_operator_is_guessed_when_a_line_file_was_too_large_to_read(
     assert stats is not None
     assert stats.repairs.operators_given == 0
     assert stats.repairs.rail_given == 1
+
+
+# ── stay-seated links that close a loop (ÖBB, 2026-11-30) ───────────
+
+
+def _link(
+    ident: str, src: str, dst: str, *, kind: str = "JourneyMeeting", seated: str | None = None
+) -> str:
+    stay = "" if seated is None else f"<StaySeated>{seated}</StaySeated>"
+    return (
+        f'<{kind} id="{ident}" version="1"><validityConditions>'
+        '<AvailabilityConditionRef ref="AC1"/></validityConditions>'
+        f'<FromJourneyRef ref="{src}"/><ToJourneyRef ref="{dst}"/>{stay}</{kind}>'
+    )
+
+
+def _linked_doc(jids: list[str], meetings: str = "", interchanges: str = "") -> bytes:
+    return _doc(
+        courses="".join(_course(j, "P1", [1, 2, 3, 4]) for j in jids),
+        meetings=meetings,
+        interchanges=interchanges,
+        calendar="<validityConditions>" + _condition("AC1") + "</validityConditions>",
+    )
+
+
+def _nigiri_seated(data: bytes) -> list[tuple[str, str]]:
+    """The stay-seated links nigiri reads (`load_timetable.cc`,
+    `get_journey_meetings`): `//TimetableFrame/journeyMeetings/JourneyMeeting |
+    //TimetableFrame/journeyInterchanges/ServiceJourneyInterchange` whose
+    StaySeated is "true" or empty (`is_true_or_empty`)."""
+    pairs = []
+    for frame in fromstring(data).iter(NS + "TimetableFrame"):
+        for container, tag in (
+            ("journeyMeetings", "JourneyMeeting"),
+            ("journeyInterchanges", "ServiceJourneyInterchange"),
+        ):
+            for link in (x for c in frame.findall(NS + container) for x in c.findall(NS + tag)):
+                stay = link.find(NS + "StaySeated")
+                if ("" if stay is None else stay.text or "") not in ("", "true"):
+                    continue
+                pairs.append(
+                    (
+                        link.find(NS + "FromJourneyRef").get("ref"),
+                        link.find(NS + "ToJourneyRef").get("ref"),
+                    )
+                )
+    return pairs
+
+
+def _has_loop(pairs: list[tuple[str, str]]) -> bool:
+    """True when nigiri's `build_seated_trips` would never end: a walk along
+    the links can come back to a journey it went through."""
+    graph: dict[str, set[str]] = {}
+    for a, b in pairs:
+        graph.setdefault(a, set()).add(b)
+    on_path: set[str] = set()
+    done: set[str] = set()
+
+    def walk(node: str) -> bool:
+        on_path.add(node)
+        for nxt in graph.get(node, ()):
+            if nxt in on_path or (nxt not in done and walk(nxt)):
+                return True
+        on_path.discard(node)
+        done.add(node)
+        return False
+
+    return any(walk(n) for n in sorted(graph) if n not in done)
+
+
+def test_stay_seated_links_are_read_as_motis_reads_them() -> None:
+    """A JourneyMeeting or a ServiceJourneyInterchange is stay-seated for
+    nigiri unless its StaySeated says otherwise (the schema's default, false,
+    is not what nigiri reads)."""
+    data = _linked_doc(
+        ["J1", "J2", "J3"],
+        meetings=_link("M1", "J1", "J2")
+        + _link("M2", "J2", "J3", seated="true")
+        + _link("M3", "J3", "J1", seated="false"),
+        interchanges=_link("I1", "J1", "J3", kind="ServiceJourneyInterchange")
+        + _link("I2", "J3", "J2", kind="ServiceJourneyInterchange", seated="false"),
+    )
+    expected = [("J1", "J2"), ("J2", "J3"), ("J1", "J3")]
+    assert sorted(_nigiri_seated(data)) == sorted(expected)
+    assert sorted(rp.seated_pairs(data)) == sorted((a.encode(), b.encode()) for a, b in expected)
+    assert rp.seated_pairs(_doc(courses=_course("J", "P1", [1, 2, 3, 4]))) == []
+
+
+def test_the_links_that_close_a_loop_are_picked_the_same_way_every_time() -> None:
+    """ÖBB, 30 Nov 2026: 67 journeys meeting themselves and 64 loops, on which
+    MOTIS's import never ends. A link to itself goes; in each other loop the
+    link a walk in the order of the ids finds closing it; nothing else."""
+    a, b, c, d, e, f = (x.encode() for x in "ABCDEF")
+    pairs = [(a, a), (a, b), (b, a), (b, c), (c, d), (d, b), (e, f), (a, b)]
+    drop = rp.looping_pairs(pairs)
+    assert drop == {(a, a), (b, a), (d, b)}
+    assert rp.looping_pairs(reversed(pairs)) == drop
+    kept = [(x.decode(), y.decode()) for x, y in pairs if (x, y) not in drop]
+    assert _has_loop([(x.decode(), y.decode()) for x, y in pairs])
+    assert not _has_loop(kept)
+    assert rp.looping_pairs([(a, b), (b, c), (a, c)]) == set()  # two ways, no loop
+
+
+def test_the_build_copy_removes_the_links_that_close_a_loop_across_files(
+    tmp_path: Path,
+) -> None:
+    """MOTIS merges the links of every file of a zip, so the loop
+    J1 → J2 → J3 → J1 runs through two files. The copy removes J1's link to
+    itself and J3 → J1, and leaves every other link and file as it was."""
+    first = _linked_doc(["J1", "J2"], meetings=_link("M1", "J1", "J2") + _link("M0", "J1", "J1"))
+    second = _linked_doc(["J3"], meetings=_link("M2", "J2", "J3") + _link("M3", "J3", "J1"))
+    no_loop = _linked_doc(["J4", "J5"], meetings=_link("M4", "J4", "J5"))
+    no_link = _linked_doc(["J6"])
+    members = {"a.xml": first, "b.xml": second, "c.xml": no_loop, "d.xml": no_link}
+    assert _has_loop([p for m in members.values() for p in _nigiri_seated(m)])
+    dest = tmp_path / "out" / "obb.zip"
+    dest.parent.mkdir()
+
+    stats = nc.convert_zip(_zip(tmp_path / "obb.zip", members), dest)
+
+    assert stats is not None
+    with zipfile.ZipFile(dest) as z:
+        out = {name: z.read(name) for name in z.namelist()}
+    assert sorted(out) == sorted(members)
+    links = [p for data in out.values() for p in _nigiri_seated(data)]
+    assert not _has_loop(links)
+    assert sorted(links) == [("J1", "J2"), ("J2", "J3"), ("J4", "J5")]
+    assert b'id="M0"' not in out["a.xml"] and b'id="M3"' not in out["b.xml"]
+    assert out["c.xml"] == no_loop and out["d.xml"] == no_link  # byte for byte
+    assert all(_motis_problems(data) == [] for data in out.values())
+    assert stats.repairs.seated_loops_cut == 2
+    assert stats.summary() == "2 stay-seated links removed that closed a loop"
+    assert not [p for p in dest.parent.iterdir() if p.name != "obb.zip"]  # no temp left
+
+
+def test_a_zip_whose_links_close_no_loop_is_left_alone(tmp_path: Path) -> None:
+    members = {"c.xml": _linked_doc(["J4", "J5"], meetings=_link("M4", "J4", "J5"))}
+    assert nc.convert_zip(_zip(tmp_path / "x.zip", members), tmp_path / "out.zip") is None

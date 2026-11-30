@@ -32,9 +32,10 @@ alone (`convert_zip` returns None). A frame larger than `_FRAME_IN_MEMORY`
 stream instead of being parsed whole.
 
 The same pass repairs the forms MOTIS drops a whole file for
-(app/netex_motis_repair.py; ÖBB, 2026-10-28), and renames the shared files a
+(app/netex_motis_repair.py; ÖBB, 2026-10-28), renames the shared files a
 zip's line files take their day types from, so that MOTIS reads them as base
-files (NMBS, 2026-10-29).
+files (NMBS, 2026-10-29), and removes the stay-seated links that close a loop
+over the whole zip, on which MOTIS's import never ends (ÖBB, 2026-11-30).
 
 Only the MOTIS build uses the converted copy (`worker.run_build_motis`); the
 inbox keeps the published file, which OTP reads as it is.
@@ -62,7 +63,8 @@ from . import netex_motis_repair
 
 # Bumped whenever the output changes, so cached conversions are redone.
 # 7 (2026-11-29): a base file's Lines name only its own Operators.
-CONVERTER_VERSION = 7
+# 8 (2026-11-30): stay-seated links that close a loop are removed (ÖBB).
+CONVERTER_VERSION = 8
 
 _CHUNK = 8 * 1024 * 1024
 # A ServiceCalendarFrame larger than this is converted from a temporary file,
@@ -643,8 +645,9 @@ def convert_zip(src: Path, dest: Path) -> ConvertStats | None:
     One pass. An XML member up to `netex_motis_repair.MAX_MEMBER_BYTES` is read
     whole and repaired; a larger one, or any member of a zip with base files,
     is streamed with its calendar rewritten only. A member that names a Line
-    it does not define, or that holds no course (a shared file), waits in a
-    temporary folder until every member has been seen."""
+    it does not define, that holds no course (a shared file), or that holds a
+    stay-seated link, waits in a temporary folder until every member has been
+    seen."""
     stats = ConvertStats()
     tmp = dest.with_name(dest.name + ".part")
     with (
@@ -672,12 +675,16 @@ def convert_zip(src: Path, dest: Path) -> ConvertStats | None:
 @dataclass
 class _Held:
     """A member written after every other: one naming a Line of another file,
-    or a shared one (no course), which MOTIS may have to read as a base file."""
+    a shared one (no course), which MOTIS may have to read as a base file, or
+    one holding stay-seated links, some of which may close a loop."""
 
     info: zipfile.ZipInfo
     path: Path
     shared: bool
     raw: bool = True  # still to repair; else already written out, as it goes in
+    # Held for its stay-seated links only: repaired as it would have been at
+    # once (no Line source, no operator context), its looping links removed.
+    seated_only: bool = False
 
 
 class _ZipPass:
@@ -695,6 +702,9 @@ class _ZipPass:
         self.operators: set[bytes] = set()  # every Operator of the zip
         self.shared_operators: set[bytes] = set()
         self.operators_known = True  # False once a member too large was not scanned
+        # Every stay-seated link of the members read whole: MOTIS merges them
+        # over the whole zip, so a loop can run through several files.
+        self.seated: list[netex_motis_repair.SeatedPair] = []
 
     def member(self, info: zipfile.ZipInfo) -> None:
         if not info.filename.lower().endswith(".xml"):
@@ -732,6 +742,8 @@ class _ZipPass:
             self.shared_operators |= operators
         else:
             self.foreign |= netex_motis_repair.foreign_day_types(data)
+        seated = netex_motis_repair.seated_pairs(data)
+        self.seated += seated
         if (
             shared
             or netex_motis_repair.missing_lines(data)
@@ -740,6 +752,11 @@ class _ZipPass:
             path = self._path()
             path.write_bytes(data)
             self.held.append(_Held(info, path, shared=shared))
+            return
+        if seated:
+            path = self._path()
+            path.write_bytes(data)
+            self.held.append(_Held(info, path, shared=False, seated_only=True))
             return
         with self.zout.open(info.filename, "w", force_zip64=True) as fout:
             self.changed |= _write_member(fout, data, None, self.stats, self.work)
@@ -760,8 +777,14 @@ class _ZipPass:
         Operator; given it, their Lines named an Operator nigiri had not read
         yet, and eu19's import stopped (`"operätor" key "nmbssncb" not found`).
         No course names those Lines; a line file still names a base file's
-        Operator, since every base file is read before it."""
+        Operator, since every base file is read before it.
+
+        The stay-seated links that close a loop over the whole zip
+        (`netex_motis_repair.looping_pairs`) are removed from the held members
+        that hold them: on a loop MOTIS's import never ends (ÖBB, 30 Nov 2026).
+        A member too large to read whole is not looked at."""
         lines = _line_source(self.zin, self.homes)
+        looping = netex_motis_repair.looping_pairs(self.seated)
         as_base = bool(self.foreign & self.shared_day_types)
         operators = netex_motis_repair.OperatorContext(
             reachable=self.shared_operators if as_base else set(),
@@ -782,8 +805,15 @@ class _ZipPass:
                 continue
             with self.zout.open(name, "w", force_zip64=True) as fout:
                 data = held.path.read_bytes()
+                if held.seated_only:
+                    self.changed |= _write_member(
+                        fout, data, None, self.stats, self.work, None, looping
+                    )
+                    continue
                 context = base_operators if base else operators
-                self.changed |= _write_member(fout, data, lines, self.stats, self.work, context)
+                self.changed |= _write_member(
+                    fout, data, lines, self.stats, self.work, context, looping
+                )
         return self.changed or bool(self.stats.base_files)
 
     def _path(self) -> Path:
@@ -840,9 +870,10 @@ def _write_member(
     stats: ConvertStats,
     work: Path,
     operators: netex_motis_repair.OperatorContext | None = None,
+    looping: set[netex_motis_repair.SeatedPair] | None = None,
 ) -> bool:
     """Repair `data`, rewrite its calendars, write it; True if anything changed."""
-    repaired = netex_motis_repair.repair(data, lines, stats.repairs, operators)
+    repaired = netex_motis_repair.repair(data, lines, stats.repairs, operators, looping)
     rewritten = _rewrite_stream(io.BytesIO(repaired), fout, stats, work)
     return rewritten or repaired is not data
 
