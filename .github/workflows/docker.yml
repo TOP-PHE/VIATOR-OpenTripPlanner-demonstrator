@@ -292,7 +292,7 @@ jobs:
       - name: Upload Trivy SARIF to GitHub Security tab
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && always()
         continue-on-error: true
-        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066  # v4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934  # v4
         with:
           sarif_file: trivy-${{ matrix.image.name }}.sarif
           category: trivy-${{ matrix.image.name }}
@@ -327,7 +327,7 @@ jobs:
         # Don't fail the build on SBOM generation errors. The image is
         # already Trivy-gated; an SBOM glitch shouldn't block a release.
         continue-on-error: true
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56  # v0.24.4
         with:
           image: viator-${{ matrix.image.name }}:scan-${{ github.run_id }}
           format: cyclonedx-json
