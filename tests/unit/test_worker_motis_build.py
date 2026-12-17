@@ -14,6 +14,7 @@ docker socket is never touched.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -495,7 +496,16 @@ def test_exit_statuses_name_the_signal():
     assert worker._describe_exit(139) == "exit 139 - crashed (SIGSEGV, segmentation fault)"
 
 
-def _failing_import_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
+def _failing_import_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    exit_code: int = 137,
+    stdout: str = "",
+    logs: dict[str, str] | None = None,
+) -> tuple[Path, str]:
+    """The import writes partial data, MOTIS's logs when given, prints `stdout`
+    and ends with `exit_code` (137: killed, out of memory)."""
     inbox = tmp_path / "inbox"
     graphs = tmp_path / "graphs"
     from app.settings import settings
@@ -509,11 +519,11 @@ def _failing_import_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tu
     (inbox / sid / "gtfs" / "sncf.zip").write_bytes(b"dummy")
 
     class _Proc:
-        stdout = ""
         stderr = ""
 
-        def __init__(self, returncode: int) -> None:
+        def __init__(self, returncode: int, out: str = "") -> None:
             self.returncode = returncode
+            self.stdout = out
 
     def _fake_run(cmd, **_kwargs):
         for i, arg in enumerate(cmd):
@@ -525,7 +535,10 @@ def _failing_import_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tu
                     return _Proc(0)
                 # The import writes partial data, then dies (OOM, disk full).
                 staging.joinpath("osr.bin").write_bytes(b"x" * 1024)
-                return _Proc(137)
+                for name, text in (logs or {}).items():
+                    (staging / "logs").mkdir(exist_ok=True)
+                    (staging / "logs" / name).write_bytes(text.encode())
+                return _Proc(exit_code, stdout)
         return _Proc(0)
 
     monkeypatch.setattr(worker.subprocess, "run", _fake_run)
@@ -562,6 +575,97 @@ def test_discard_never_removes_the_current_build(tmp_path: Path):
     (tmp_path / "current").symlink_to(live.name, target_is_directory=True)
     worker._discard_failed_build(live)
     assert live.is_dir()
+
+
+# ── MOTIS's message and logs when its import stops on an error (2026-12-16) ──
+
+# What MOTIS 2.11 prints after its message: the whole configuration, one block
+# per feed. eu19's (105 feeds) was longer than the 32 000 characters kept.
+_CONFIG_DUMP = "config:\n" + "".join(
+    f"  feed{n}:\n    path: /inbox/eu19-transit-motis/gtfs/feed{n}.zip\n"
+    "    extend_calendar: false\n    default_bikes_allowed: false\n"
+    for n in range(400)
+)
+_MOTIS_ERROR = 'unable to import: "…netex::operätor" key "nmbssncb" not found\n'
+
+
+def test_motis_error_is_split_from_the_configuration_it_prints():
+    progress = "tt: [■■   ]  12% | obb: Parse Files\r"
+    kept, message = worker._split_motis_error(progress + _MOTIS_ERROR + _CONFIG_DUMP)
+    assert message == '"…netex::operätor" key "nmbssncb" not found'
+    assert kept.startswith(progress)
+    assert "feed0" not in kept
+    assert kept.endswith(
+        "[viator] motis stopped on an error: see the end of this log (the configuration it"
+        f" printed next is left out, {len(_CONFIG_DUMP) + 1} characters)\n"
+    )
+
+
+def test_motis_output_without_an_error_is_kept_as_it_is():
+    assert worker._split_motis_error("osr: 100%\n") == ("osr: 100%\n", "")
+
+
+def test_motis_error_is_one_line_and_clipped():
+    _, message = worker._split_motis_error("unable to import: first\n  second " + "x" * 5000)
+    assert message.startswith("first second xxx")
+    assert message.endswith(" …")
+    assert len(message) == worker._MOTIS_ERROR_MAX_CHARS + 2
+
+
+def test_motis_log_tail_reads_the_end_of_the_log_written_last(tmp_path: Path):
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "osr.txt").write_bytes(b"osr done\n" * 200_000)
+    (logs / "tt.txt").write_bytes(
+        "".join(f"line {n}\n" for n in range(5000)).encode()
+        + b"ERROR: \x1b[31mkey not found\x1b[0m\r\n"
+    )
+    (logs / "adr.txt").write_bytes(b"")
+    os.utime(logs / "adr.txt", (3_000, 3_000))  # written last, but empty
+    os.utime(logs / "osr.txt", (1_000, 1_000))
+    os.utime(logs / "tt.txt", (2_000, 2_000))
+
+    lines = worker._motis_log_tail(logs)
+    assert lines[0] == "motis logs, last written last: osr.txt 1.8 MB, tt.txt 49 kB, adr.txt 0 kB"
+    assert lines[1] == "last lines of logs/tt.txt:"
+    assert lines[2:] == [f"  line {n}" for n in range(4989, 5000)] + ["  ERROR: key not found"]
+
+
+def test_motis_log_tail_is_empty_without_logs(tmp_path: Path):
+    assert worker._motis_log_tail(tmp_path / "logs") == []
+
+
+def test_a_failed_import_keeps_motis_message_in_the_job_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """16 Dec 2026: eu19's import stopped with exit 1 and its message was lost,
+    pushed out of the 32 000 characters by the configuration MOTIS prints next,
+    while the build's folder took MOTIS's logs with it."""
+    root, sid = _failing_import_setup(
+        tmp_path,
+        monkeypatch,
+        exit_code=1,
+        stdout="tt: [■■   ]  12% | sbb: Parse Files\r" + _MOTIS_ERROR + _CONFIG_DUMP,
+        logs={"osr.txt": "osr done\n", "tt.txt": "reading sbb.zip\n"},
+    )
+    assert len(_CONFIG_DUMP) > 32_000
+
+    log, ok, _ = worker.run_build_motis(session_id=sid)
+    assert ok is False
+    kept = log[-32_000:]  # what tick() stores in the job log
+    assert "feed0" not in kept
+    assert "sbb: Parse Files" in kept
+    tail = kept.rstrip().splitlines()[-6:]
+    assert tail[0].startswith("[viator] motis logs, last written last: ")
+    assert tail[1:] == [
+        "[viator] last lines of logs/tt.txt:",
+        "[viator]   reading sbb.zip",
+        '[viator] motis stopped on an error: "…netex::operätor" key "nmbssncb" not found',
+        "",
+        "[viator] motis import failed: exit 1",
+    ]
+    # The folder goes, as before: what mattered in it is in the log now.
+    assert not [p for p in root.iterdir() if p.name != "current" and not p.name.startswith("_")]
 
 
 # ── time zones of NeTEx feeds, MOTIS's import errors (app/motis_timezones.py) ──
