@@ -6,19 +6,29 @@ every eu19 rebuild ended `unable to open zip at …/netex/db.zip, error=0`
 in the central directory as ZIP64's placeholder 0xFFFFFFFF, with the real
 position in the member's ZIP64 extra field (Python's zipfile does it from
 `ZIP64_LIMIT`, 2**31 - 1). MOTIS reads zips with nigiri's copy of miniz
-(motis-project/miniz e857234, the same in MOTIS 2.11.2 and later), whose
-`mz_zip_reader_read_central_dir` checks `position + 30 + compressed size <=
-archive size` on the raw 32-bit field (miniz_zip.c 821-825): it reads the
-placeholder as 4.29 GB and calls the archive corrupt. Upstream miniz skips
-that check for a placeholder; nigiri's copy reverted that merge.
+(motis-project/miniz e857234, the same in MOTIS 2.11.2 and later). For each
+member, `mz_zip_reader_read_central_dir` (miniz_zip.c 812-825) refuses:
+
+* a disk number of 0xFFFF (ZIP64's placeholder for it), or other than 0 or 1;
+* when the compressed size is not the placeholder, `position + 30 +
+  compressed size > archive size`, read on the raw 32-bit position field: a
+  placeholder position counts as 4.29 GB, and the archive is called corrupt.
+
+A member whose compressed size is itself the placeholder skips that check,
+and miniz then reads its values from the ZIP64 field: the exports of ÖBB,
+NMBS, SBB and Styria (17 Dec 2026) give both sizes of every member that way
+and open fine. Upstream miniz skips the check for a placeholder position;
+nigiri's copy reverted that merge.
 
 `index_problem` reads only the end records and the central directory and
-says whether a zip has such a placeholder. `write_readable_copy` copies the
-members' bytes as they are and writes a new central directory in which each
-placeholder is replaced by its value from the ZIP64 extra field (dropped once
-empty). That works while every position and size is under 4 GiB, which is the
-case between 2 and 4 GiB; past that MOTIS cannot read the zip at all, and the
-copy is not made (`Problem.fixable` False).
+counts the members MOTIS refuses. `write_readable_copy` copies the members'
+bytes as they are and writes a new central directory in which only those
+members change: their position (and disk) is written in 32 (16) bits from
+the ZIP64 field, which keeps only the values still given as placeholders
+(and is dropped once empty). Each new position must first point at a local
+header with that member's name. This works while every such position is
+under 4 GiB, which is the case between 2 and 4 GiB; past that MOTIS cannot
+read the zip at all, and the copy is not made (`Problem.fixable` False).
 
 Nothing here decompresses anything. Only the MOTIS build uses the copy
 (`worker._motis_timetable_path`); the inbox keeps the published file.
@@ -35,7 +45,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Bumped whenever the output changes, so cached copies are redone.
-REWRITER_VERSION = 1
+REWRITER_VERSION = 2
 
 _U16_MAX = 0xFFFF
 _U32_MAX = 0xFFFFFFFF
@@ -49,10 +59,12 @@ _EOCD64 = struct.Struct(
     "<4sQ2H2L4Q"
 )  # signature, size, made by, needed, disk, cd disk, 2 counts, size, offset
 _CDH = struct.Struct("<4s6H3L5H2L")  # central directory header, 46 bytes
+_LOCAL = struct.Struct("<4s5H3L2H")  # local file header, 30 bytes
 _EOCD_SIG = b"PK\x05\x06"
 _LOCATOR_SIG = b"PK\x06\x07"
 _EOCD64_SIG = b"PK\x06\x06"
 _CDH_SIG = b"PK\x01\x02"
+_LOCAL_SIG = b"PK\x03\x04"
 
 # The end record is in the last 22 bytes + a comment of at most 64 KiB.
 _TAIL_BYTES = _EOCD.size + _U16_MAX
@@ -68,14 +80,11 @@ class IndexUnreadable(ValueError):
 @dataclass(frozen=True)
 class Problem:
     members: int  # members in the zip
-    placeholders: int  # members with a 0xFFFFFFFF position, size or disk
-    fixable: bool  # every such value fits in 32 bits
+    refused: int  # members MOTIS's zip reader refuses
+    fixable: bool  # every refused member's position fits in 32 bits
 
     def summary(self) -> str:
-        return (
-            f"{self.placeholders} of {self.members} members' ZIP64 positions "
-            "written as 32-bit values"
-        )
+        return f"{self.refused} of {self.members} members' index entries rewritten"
 
 
 @dataclass
@@ -184,35 +193,108 @@ def _split_extra(extra: bytes) -> tuple[bytes, bytes]:
     return zip64, others + extra[pos:]
 
 
-def _fixed(entry: _Entry) -> _Entry | None:
-    """`entry` with its placeholders replaced by their values, its ZIP64 field
-    dropped; None when one of the values needs 64 bits (or is missing)."""
-    wanted = _placeholders(entry)
-    data, others = _split_extra(entry.extra)
-    fields = list(entry.fields)
+def _name(entry: _Entry) -> str:
+    return entry.name.decode("utf-8", "replace")
+
+
+def _refused(fields: list[int], size: int) -> bool:
+    """Whether miniz refuses a central directory entry with these fields in an
+    archive of `size` bytes (the two checks of the module docstring)."""
+    if fields[_F_DISK] not in (0, 1):
+        return True
+    comp = fields[_F_COMP]
+    return comp != _U32_MAX and fields[_F_OFFSET] + _LOCAL.size + comp > size
+
+
+def _zip64_values(entry: _Entry) -> dict[int, int]:
+    """The ZIP64 field's value for each placeholder of `entry`."""
+    data, _others = _split_extra(entry.extra)
+    values: dict[int, int] = {}
     pos = 0
-    for i in wanted:
+    for i in _placeholders(entry):
         width = 4 if i == _F_DISK else 8
         if pos + width > len(data):
-            return None
-        value = int.from_bytes(data[pos : pos + width], "little")
+            raise IndexUnreadable(f"{_name(entry)}: ZIP64 field too short")
+        values[i] = int.from_bytes(data[pos : pos + width], "little")
         pos += width
-        if value >= (_U16_MAX if i == _F_DISK else _U32_MAX):
+    return values
+
+
+def _fixed(entry: _Entry) -> _Entry | None:
+    """`entry` with its position and disk written in 32 and 16 bits, its ZIP64
+    field holding only the sizes still given as placeholders (dropped when
+    none is); None when the position needs 64 bits."""
+    values = _zip64_values(entry)
+    fields = list(entry.fields)
+    if _F_OFFSET in values:
+        if values[_F_OFFSET] >= _U32_MAX:
             return None
-        fields[i] = value
-    fields[_F_EXTRA_LEN] = len(others)
-    return _Entry(fields, entry.name, others, entry.comment)
+        fields[_F_OFFSET] = values.pop(_F_OFFSET)
+    if _F_DISK in values:
+        if values[_F_DISK] not in (0, 1):
+            raise IndexUnreadable("several disks")
+        fields[_F_DISK] = values.pop(_F_DISK)
+    _data, others = _split_extra(entry.extra)
+    kept = b"".join(values[i].to_bytes(8, "little") for i in (_F_UNCOMP, _F_COMP) if i in values)
+    extra = (struct.pack("<HH", _ZIP64_EXTRA_ID, len(kept)) + kept if kept else b"") + others
+    fields[_F_EXTRA_LEN] = len(extra)
+    return _Entry(fields, entry.name, extra, entry.comment)
+
+
+def _check_headers(path: Path, entries: list[_Entry]) -> None:
+    """Raises `IndexUnreadable` unless each entry's position points at a local
+    header with the entry's name (a ZIP64 field may lie)."""
+    with path.open("rb") as f:
+        for entry in entries:
+            f.seek(entry.fields[_F_OFFSET])
+            head = f.read(_LOCAL.size + len(entry.name))
+            if (
+                len(head) != _LOCAL.size + len(entry.name)
+                or head[:4] != _LOCAL_SIG
+                or _LOCAL.unpack_from(head)[9] != len(entry.name)
+                or head[_LOCAL.size :] != entry.name
+            ):
+                raise IndexUnreadable(
+                    f"{_name(entry)}: its ZIP64 position does not point at its file"
+                )
+
+
+def _rewrite(path: Path) -> tuple[_Index, list[_Entry] | None, int]:
+    """The index of `path`, its entries as a copy MOTIS can open has them
+    (None when a refused member's position needs 64 bits), and how many
+    members MOTIS refuses. Raises `IndexUnreadable` when a refused member is
+    wrong even with its ZIP64 values (past the members' end, or pointing at
+    another member)."""
+    index = _read_index(path)
+    out: list[_Entry] = []
+    changed: list[_Entry] = []
+    refused = 0
+    past_4_gib = False
+    for entry in index.entries:
+        if not _refused(entry.fields, index.size):
+            out.append(entry)
+            continue
+        refused += 1
+        fixed = _fixed(entry)
+        if fixed is None:
+            past_4_gib = True
+            out.append(entry)
+            continue
+        if _refused(fixed.fields, index.cd_offset):
+            raise IndexUnreadable(f"{_name(entry)}: past the end of the members")
+        out.append(fixed)
+        changed.append(fixed)
+    _check_headers(path, changed)
+    return index, None if past_4_gib else out, refused
 
 
 def index_problem(path: Path) -> Problem | None:
-    """None when no member of `path` has a ZIP64 placeholder in the central
-    directory; raises `IndexUnreadable` (a `ValueError`) or `OSError`."""
-    index = _read_index(path)
-    marked = [e for e in index.entries if _placeholders(e)]
-    if not marked:
+    """None when MOTIS's zip reader refuses no member of `path`; raises
+    `IndexUnreadable` (a `ValueError`) or `OSError`."""
+    index, entries, refused = _rewrite(path)
+    if not refused:
         return None
-    fixable = all(_fixed(e) is not None for e in marked)
-    return Problem(len(index.entries), len(marked), fixable)
+    return Problem(len(index.entries), refused, entries is not None)
 
 
 def _end_records(entries: int, cd_offset: int, cd_size: int, comment: bytes) -> bytes:
@@ -243,18 +325,10 @@ def _end_records(entries: int, cd_offset: int, cd_size: int, comment: bytes) -> 
 def write_readable_copy(src: Path, dest: Path) -> Problem | None:
     """Writes to `dest` a copy of `src` MOTIS can open and returns what was
     fixed; None, and no copy, when `src` needs none or cannot be fixed."""
-    index = _read_index(src)
-    marked = sum(1 for e in index.entries if _placeholders(e))
-    if not marked:
+    index, entries, refused = _rewrite(src)
+    if not refused or entries is None:
         return None
-    fixed = [_fixed(e) if _placeholders(e) else e for e in index.entries]
-    if any(e is None for e in fixed):
-        return None
-    cd = b"".join(
-        _CDH.pack(_CDH_SIG, *e.fields) + e.name + e.extra + e.comment
-        for e in fixed
-        if e is not None
-    )
+    cd = b"".join(_CDH.pack(_CDH_SIG, *e.fields) + e.name + e.extra + e.comment for e in entries)
     dest.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     os.close(fd)
@@ -265,26 +339,26 @@ def write_readable_copy(src: Path, dest: Path) -> Problem | None:
             out.seek(index.cd_offset)
             out.truncate()
             out.write(cd)
-            out.write(_end_records(len(fixed), index.cd_offset, len(cd), index.comment))
+            out.write(_end_records(len(entries), index.cd_offset, len(cd), index.comment))
         tmp.replace(dest)
     finally:
         tmp.unlink(missing_ok=True)
-    return Problem(len(fixed), marked, True)
+    return Problem(len(entries), refused, True)
 
 
 def _verdict(path: Path) -> str:
     try:
         problem = index_problem(path)
     except (OSError, ValueError) as exc:
-        return f"index not read ({type(exc).__name__})"
+        return f"index not read ({type(exc).__name__}: {exc})"
     if problem is None:
         return "MOTIS can open its index"
     if problem.fixable:
         return (
-            f"MOTIS cannot open its index ({problem.placeholders} of {problem.members} "
-            "members' positions as ZIP64 placeholders); a rebuild gives MOTIS a copy it can open"
+            f"MOTIS cannot open it: its zip reader refuses {problem.refused} of "
+            f"{problem.members} members' index entries; a rebuild gives MOTIS a copy it can open"
         )
-    return "MOTIS cannot open it (positions or sizes past 4 GiB)"
+    return "MOTIS cannot open it: some of its file positions are past 4 GiB"
 
 
 def main(argv: list[str] | None = None) -> int:

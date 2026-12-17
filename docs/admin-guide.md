@@ -3142,25 +3142,31 @@ placeholder `0xFFFFFFFF`, with the real position in an extra field of that entry
 That is valid. MOTIS reads zips with its own copy of the miniz library, which
 checks `position + size <= archive size` on the 32-bit field before reading the
 extra field, takes the placeholder for 4.29 GB, and calls the archive corrupt.
+It makes that check only when the entry's compressed size is given in 32 bits:
+writers that give both sizes as placeholders too (the ÖBB, NMBS, SBB and Styria
+exports of 17 Dec 2026, on every file) are read without trouble. It also refuses
+the placeholder `0xFFFF` as a disk number.
 `error=0` says nothing: it is the value the failed call returned. Newer MOTIS
 versions carry the same copy of miniz; the original miniz project fixed that
 check.
 
 **What VIATOR does** (since 17 Dec 2026): before `motis config`, the build reads
 the index of each zip MOTIS will read (the published file, or VIATOR's own copy
-for MOTIS, §6.23, §6.24). When an entry holds such a placeholder, MOTIS gets a
-copy in `graphs/motis/<sid>/_zipindex/<netex|gtfs>/<file>`: the files' bytes as
-published, and an index with each real position written in the 32-bit field. No
-file is unpacked. The copy is made again only when its source changes, and
+for MOTIS, §6.23, §6.24). When MOTIS's zip reader would refuse an entry, MOTIS
+gets a copy in `graphs/motis/<sid>/_zipindex/<netex|gtfs>/<file>`: the files'
+bytes as published, and an index in which only the refused entries change, with
+their real position (or disk number) written in the 32-bit field. Each new
+position must first point at that file's own header in the zip; if one does
+not, the zip is left as it is. No file is unpacked. The copy is made again only when its source changes, and
 removed when a new version of the feed no longer needs it. The job log says so
 near its end:
 
-- `[viator] zip for MOTIS: db.zip copied with an index MOTIS can open (1234 of
-  30943 members' ZIP64 positions written as 32-bit values)`.
+- `[viator] zip for MOTIS: db.zip copied with an index MOTIS can open (1603 of
+  30943 members' index entries rewritten)`.
 
 This works up to 4 GiB. Past that a position no longer fits in 32 bits, MOTIS
 cannot read the zip at all, and the log says
-`zip for MOTIS: … not copied: some of its file positions or sizes are past 4 GiB`.
+`zip for MOTIS: … not copied: some of its file positions are past 4 GiB`.
 No feed is near that today (DB 2.09 GiB). To check a zip by hand (read only, a
 few seconds):
 
@@ -3169,7 +3175,8 @@ docker compose -p viator exec -T worker python -m app.zip_offsets eu19-transit-m
 ```
 
 It lists the session's timetable zips (every session's without a name) and says,
-for each, whether MOTIS can open its index.
+for each, whether MOTIS can open its index, and if not how many entries its zip
+reader refuses. On 17 Dec 2026 only DB's had any (1603 of 30943).
 
 ## 7. Rollback
 

@@ -17,7 +17,7 @@ from tests.unit import zip64_fixtures as z64
 
 _NOTE = (
     "zip for MOTIS: {name} copied with an index MOTIS can open "
-    "(2 of 3 members' ZIP64 positions written as 32-bit values)"
+    "(2 of 3 members' index entries rewritten)"
 )
 
 
@@ -187,8 +187,8 @@ def test_a_zip_past_4_gib_is_left_to_motis_with_a_note(
         "/inbox/eu19/netex/big.zip"
     )
     assert notes == [
-        "zip for MOTIS: big.zip not copied: some of its file positions or sizes are past "
-        "4 GiB, which MOTIS's zip reader cannot read"
+        "zip for MOTIS: big.zip not copied: some of its file positions are past 4 GiB, "
+        "which MOTIS's zip reader cannot read"
     ]
 
 
