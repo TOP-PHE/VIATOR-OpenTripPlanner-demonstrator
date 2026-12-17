@@ -2166,8 +2166,8 @@ def _motis_zip_index_copy(read: Path, f: Path, motis_root: Path, notes: list[str
         return read
     if not problem.fixable:
         notes.append(
-            f"zip for MOTIS: {f.name} not copied: some of its file positions or sizes "
-            "are past 4 GiB, which MOTIS's zip reader cannot read"
+            f"zip for MOTIS: {f.name} not copied: some of its file positions are past "
+            "4 GiB, which MOTIS's zip reader cannot read"
         )
         return read
     try:

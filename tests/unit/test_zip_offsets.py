@@ -67,10 +67,25 @@ def test_a_zip_without_placeholders_has_no_problem(tmp_path: Path) -> None:
     assert not (tmp_path / "c").exists()
 
 
-def test_index_problem_counts_the_members_with_placeholders(tmp_path: Path) -> None:
+def test_index_problem_counts_the_members_motis_refuses(tmp_path: Path) -> None:
     problem = zip_offsets.index_problem(_db_like(tmp_path))
-    assert problem == zip_offsets.Problem(members=4, placeholders=2, fixable=True)
-    assert problem.summary() == "2 of 4 members' ZIP64 positions written as 32-bit values"
+    assert problem == zip_offsets.Problem(members=4, refused=2, fixable=True)
+    assert problem.summary() == "2 of 4 members' index entries rewritten"
+
+
+@pytest.mark.parametrize("offsets", [set(), set(_MEMBERS)])
+def test_sizes_as_placeholders_are_read_by_motis(tmp_path: Path, offsets: set[str]) -> None:
+    # ÖBB, NMBS, SBB and Styria (17 Dec 2026) give both sizes of every member as
+    # placeholders: miniz then skips its check and reads the ZIP64 field.
+    src = tmp_path / "all-zip64.zip"
+    z64.with_zip64_placeholders(
+        _plain_zip(tmp_path / "plain.zip"), src, offsets=offsets, sizes=frozenset(_MEMBERS)
+    )
+    assert _members(src) == _MEMBERS
+    assert z64.miniz_refusals(src) == 0
+    assert zip_offsets.index_problem(src) is None
+    assert zip_offsets.write_readable_copy(src, tmp_path / "out.zip") is None
+    assert not (tmp_path / "out.zip").exists()
 
 
 def test_the_copy_opens_in_motis_and_keeps_every_member(tmp_path: Path) -> None:
@@ -93,16 +108,42 @@ def test_the_copy_opens_in_motis_and_keeps_every_member(tmp_path: Path) -> None:
     assert sorted(p.name for p in dest.parent.iterdir()) == ["db.zip"]  # no temp file left
 
 
-def test_size_placeholders_are_read_in_their_order(tmp_path: Path) -> None:
+def test_only_the_members_motis_refuses_change(tmp_path: Path) -> None:
+    # line-1: position and sizes as placeholders (read by MOTIS); line-2: position
+    # only (refused); stops: sizes only (read).
     src = _db_like(tmp_path, sizes=frozenset({"line-1.xml", "stops.xml"}))
-    assert _members(src) == _MEMBERS
+    assert z64.miniz_refusals(src) == 1
     dest = tmp_path / "out.zip"
-    assert zip_offsets.write_readable_copy(src, dest) == zip_offsets.Problem(4, 3, True)
+    assert zip_offsets.write_readable_copy(src, dest) == zip_offsets.Problem(4, 1, True)
     assert _members(dest) == _MEMBERS
     assert z64.miniz_refusals(dest) == 0
-    sizes = {name: (fields[7], fields[8]) for name, fields, _ in z64.central_directory(dest)}
-    with zipfile.ZipFile(_plain_zip(tmp_path / "ref.zip")) as z:
-        assert sizes == {i.filename: (i.compress_size, i.file_size) for i in z.infolist()}
+    before = {name: (f, e) for name, f, e in z64.central_directory(src)}
+    after = {name: (f, e) for name, f, e in z64.central_directory(dest)}
+    for name in ("line-1.xml", "stops.xml", "notes.txt"):
+        assert after[name] == before[name], name
+    fields, extra = after["line-2.xml"]
+    assert 0xFFFFFFFF not in (fields[7], fields[8], fields[15])
+    assert extra == b""
+
+
+def test_an_uncompressed_size_placeholder_stays_in_the_zip64_field(tmp_path: Path) -> None:
+    # A member over 4 GiB unpacked but under 4 GiB packed: its compressed size is
+    # real, so a placeholder position is refused; the copy keeps the size's field.
+    src = tmp_path / "big-member.zip"
+    z64.with_zip64_placeholders(
+        _plain_zip(tmp_path / "plain.zip"),
+        src,
+        offsets={"line-1.xml"},
+        uncompressed=frozenset({"line-1.xml"}),
+    )
+    assert z64.miniz_refusals(src) == 1
+    dest = tmp_path / "out.zip"
+    assert zip_offsets.write_readable_copy(src, dest) == zip_offsets.Problem(4, 1, True)
+    assert _members(dest) == _MEMBERS
+    assert z64.miniz_refusals(dest) == 0
+    [(fields, extra)] = [(f, e) for n, f, e in z64.central_directory(dest) if n == "line-1.xml"]
+    assert fields[8] == 0xFFFFFFFF
+    assert extra == struct.pack("<HHQ", 1, 8, len(_MEMBERS["line-1.xml"]))
 
 
 def test_other_extra_fields_are_kept(tmp_path: Path) -> None:
@@ -125,6 +166,46 @@ def test_a_position_past_4_gib_cannot_be_fixed(tmp_path: Path) -> None:
     assert problem == zip_offsets.Problem(4, 2, fixable=False)
     assert zip_offsets.write_readable_copy(src, tmp_path / "out.zip") is None
     assert not (tmp_path / "out.zip").exists()
+
+
+def test_a_disk_number_placeholder_is_rewritten(tmp_path: Path) -> None:
+    src = tmp_path / "disk.zip"
+    z64.with_zip64_placeholders(
+        _plain_zip(tmp_path / "plain.zip"), src, offsets=set(), disks={"stops.xml": 0}
+    )
+    assert z64.miniz_refusals(src) == 1
+    dest = tmp_path / "out.zip"
+    assert zip_offsets.write_readable_copy(src, dest) == zip_offsets.Problem(4, 1, True)
+    assert _members(dest) == _MEMBERS
+    assert z64.miniz_refusals(dest) == 0
+    [(fields, extra)] = [(f, e) for n, f, e in z64.central_directory(dest) if n == "stops.xml"]
+    assert (fields[12], extra) == (0, b"")
+
+
+def test_a_member_on_another_disk_is_unreadable(tmp_path: Path) -> None:
+    src = tmp_path / "disk.zip"
+    z64.with_zip64_placeholders(
+        _plain_zip(tmp_path / "plain.zip"), src, offsets=set(), disks={"stops.xml": 2}
+    )
+    with pytest.raises(zip_offsets.IndexUnreadable, match="several disks"):
+        zip_offsets.index_problem(src)
+
+
+@pytest.mark.parametrize("position", [0, 7])
+def test_a_zip64_position_pointing_elsewhere_is_unreadable(tmp_path: Path, position: int) -> None:
+    # 0: stops.xml's header, another member; 7: no header at all.
+    src = _db_like(tmp_path, offset_values={"line-2.xml": position})
+    with pytest.raises(zip_offsets.IndexUnreadable, match=r"line-2\.xml: its ZIP64 position"):
+        zip_offsets.index_problem(src)
+    with pytest.raises(zip_offsets.IndexUnreadable):
+        zip_offsets.write_readable_copy(src, tmp_path / "out" / "db.zip")
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_position_past_the_members_is_unreadable(tmp_path: Path) -> None:
+    src = _db_like(tmp_path, offset_values={"line-2.xml": 3 * 2**30})
+    with pytest.raises(zip_offsets.IndexUnreadable, match="past the end of the members"):
+        zip_offsets.index_problem(src)
 
 
 def test_a_comment_holding_the_end_signature_is_skipped(tmp_path: Path) -> None:
@@ -201,10 +282,10 @@ def test_the_command_says_whether_motis_can_open_each_zip(
     assert zip_offsets.main(["eu19"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "eu19/gtfs/ok.zip: MOTIS can open its index",
-        "eu19/netex/big.zip: MOTIS cannot open it (positions or sizes past 4 GiB)",
-        "eu19/netex/db.zip: MOTIS cannot open its index (2 of 4 members' positions as ZIP64 "
-        "placeholders); a rebuild gives MOTIS a copy it can open",
-        "eu19/netex/html.zip: index not read (IndexUnreadable)",
+        "eu19/netex/big.zip: MOTIS cannot open it: some of its file positions are past 4 GiB",
+        "eu19/netex/db.zip: MOTIS cannot open it: its zip reader refuses 2 of 4 members' "
+        "index entries; a rebuild gives MOTIS a copy it can open",
+        "eu19/netex/html.zip: index not read (IndexUnreadable: no end record)",
     ]
     assert zip_offsets.main([]) == 0
     assert "other/gtfs/zou.zip: MOTIS can open its index" in capsys.readouterr().out

@@ -11,8 +11,9 @@ before, which the tests check.
 
 `miniz_refusals` counts the members MOTIS 2.11's zip reader refuses: nigiri's copy of
 miniz (motis-project/miniz e857234, `mz_zip_reader_read_central_dir`, miniz_zip.c
-812-825) checks, for a member whose compressed size is not the placeholder,
-`offset field + 30 + compressed size <= archive size` on the raw 32-bit offset field.
+812-825) refuses a disk number other than 0 or 1 (0xFFFF included) and checks, for a
+member whose compressed size is not the placeholder, `offset field + 30 + compressed
+size <= archive size` on the raw 32-bit offset field.
 """
 
 from __future__ import annotations
@@ -46,10 +47,14 @@ def with_zip64_placeholders(
     *,
     offsets: set[str],
     sizes: frozenset[str] = frozenset(),
+    uncompressed: frozenset[str] = frozenset(),
+    disks: dict[str, int] | None = None,
     offset_values: dict[str, int] | None = None,
 ) -> None:
-    """Writes `dest`: `src` with the offset of each member named in `offsets`, and
-    the sizes of each named in `sizes`, given as ZIP64 placeholders. `offset_values`
+    """Writes `dest`: `src` with the offset of each member named in `offsets`, the
+    sizes of each named in `sizes` and the uncompressed size alone of each named in
+    `uncompressed`, given as ZIP64 placeholders; `disks` gives a member's disk
+    number as the placeholder 0xFFFF with that value in the ZIP64 field. `offset_values`
     puts another value than the real one in a member's ZIP64 field (an offset past
     4 GiB, which no rewrite can fix)."""
     data = src.read_bytes()
@@ -70,10 +75,16 @@ def with_zip64_placeholders(
         if text in sizes:
             values += struct.pack("<QQ", fields[8], fields[7])
             fields[8] = fields[7] = _U32
+        elif text in uncompressed:
+            values += struct.pack("<Q", fields[8])
+            fields[8] = _U32
         if text in offsets:
             real = (offset_values or {}).get(text, fields[15])
             values += struct.pack("<Q", real)
             fields[15] = _U32
+        if text in (disks or {}):
+            values += struct.pack("<L", (disks or {})[text])
+            fields[12] = 0xFFFF
         if values:
             extra = struct.pack("<HH", 1, len(values)) + values + extra
             fields[10] = len(extra)
@@ -117,5 +128,5 @@ def miniz_refusals(path: Path) -> int:
     return sum(
         1
         for _name, fields, _extra in central_directory(path)
-        if fields[7] != _U32 and fields[15] + 30 + fields[7] > size
+        if fields[12] not in (0, 1) or (fields[7] != _U32 and fields[15] + 30 + fields[7] > size)
     )
