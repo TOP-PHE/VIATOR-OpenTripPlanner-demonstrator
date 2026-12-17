@@ -272,29 +272,42 @@ def write_readable_copy(src: Path, dest: Path) -> Problem | None:
     return Problem(len(fixed), marked, True)
 
 
+def _verdict(path: Path) -> str:
+    try:
+        problem = index_problem(path)
+    except (OSError, ValueError) as exc:
+        return f"index not read ({type(exc).__name__})"
+    if problem is None:
+        return "MOTIS can open its index"
+    if problem.fixable:
+        return (
+            f"MOTIS cannot open its index ({problem.placeholders} of {problem.members} "
+            "members' positions as ZIP64 placeholders); a rebuild gives MOTIS a copy it can open"
+        )
+    return "MOTIS cannot open it (positions or sizes past 4 GiB)"
+
+
 def main(argv: list[str] | None = None) -> int:
-    """`python -m app.zip_offsets <zip> …`: whether MOTIS can open each zip's index
-    (read only; run it in the worker, the inbox being /data/inbox/<sid>/)."""
-    paths = sys.argv[1:] if argv is None else argv
-    if not paths:
-        print("usage: python -m app.zip_offsets <zip> [<zip> …]")
-        return 2
-    for name in paths:
-        try:
-            problem = index_problem(Path(name))
-        except (OSError, ValueError) as exc:
-            print(f"{name}: index not read ({type(exc).__name__}: {exc})")
+    """`python -m app.zip_offsets [<session id> …]`: whether MOTIS can open the
+    index of each timetable zip (`gtfs/`, `netex/`) in the inbox, for every
+    session or those named. Read only; run it in the worker. The zips are
+    listed from the inbox, never named on the command line."""
+    from .settings import settings
+
+    wanted = set(sys.argv[1:] if argv is None else argv)
+    inbox = Path(str(settings.inbox_dir))
+    sessions = sorted(p for p in inbox.iterdir() if p.is_dir()) if inbox.is_dir() else []
+    found = 0
+    for session in sessions:
+        if wanted and session.name not in wanted:
             continue
-        if problem is None:
-            print(f"{name}: MOTIS can open its index")
-        elif problem.fixable:
-            print(
-                f"{name}: MOTIS cannot open its index ({problem.placeholders} of "
-                f"{problem.members} members' positions as ZIP64 placeholders); "
-                "a rebuild gives MOTIS a copy it can open"
-            )
-        else:
-            print(f"{name}: MOTIS cannot open it (positions or sizes past 4 GiB)")
+        for sub in ("gtfs", "netex"):
+            for path in sorted((session / sub).glob("*.zip")):
+                found += 1
+                print(f"{session.name}/{sub}/{path.name}: {_verdict(path)}")
+    if not found:
+        print("no timetable zip found")
+        return 1
     return 0
 
 

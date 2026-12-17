@@ -3165,11 +3165,11 @@ No feed is near that today (DB 2.09 GiB). To check a zip by hand (read only, a
 few seconds):
 
 ```bash
-docker compose -p viator exec -T worker python -m app.zip_offsets \
-  /data/inbox/eu19-transit-motis/netex/db.zip
+docker compose -p viator exec -T worker python -m app.zip_offsets eu19-transit-motis
 ```
 
-It says, for each zip named, whether MOTIS can open its index.
+It lists the session's timetable zips (every session's without a name) and says,
+for each, whether MOTIS can open its index.
 
 ## 7. Rollback
 

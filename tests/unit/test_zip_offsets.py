@@ -178,25 +178,35 @@ def test_many_members_get_zip64_end_records() -> None:
 
 
 def test_the_command_says_whether_motis_can_open_each_zip(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    plain = _plain_zip(tmp_path / "plain-ok.zip")
-    db = _db_like(tmp_path)
-    big = tmp_path / "big.zip"
+    from app.settings import settings
+
+    inbox = tmp_path / "inbox"
+    netex, gtfs = inbox / "eu19" / "netex", inbox / "eu19" / "gtfs"
+    netex.mkdir(parents=True)
+    gtfs.mkdir()
+    (inbox / "other" / "gtfs").mkdir(parents=True)
+    _plain_zip(inbox / "other" / "gtfs" / "zou.zip")
+    _plain_zip(gtfs / "ok.zip")
+    _db_like(tmp_path).replace(netex / "db.zip")
     z64.with_zip64_placeholders(
         _plain_zip(tmp_path / "plain-big.zip"),
-        big,
+        netex / "big.zip",
         offsets={"line-1.xml"},
         offset_values={"line-1.xml": 5 * 2**30},
     )
-    missing = tmp_path / "missing.zip"
-    assert zip_offsets.main([str(plain), str(db), str(big), str(missing)]) == 0
-    out = capsys.readouterr().out.splitlines()
-    assert out[0] == f"{plain}: MOTIS can open its index"
-    assert out[1] == (
-        f"{db}: MOTIS cannot open its index (2 of 4 members' positions as ZIP64 "
-        "placeholders); a rebuild gives MOTIS a copy it can open"
-    )
-    assert out[2] == f"{big}: MOTIS cannot open it (positions or sizes past 4 GiB)"
-    assert out[3].startswith(f"{missing}: index not read (FileNotFoundError")
-    assert zip_offsets.main([]) == 2
+    (netex / "html.zip").write_bytes(b"<html>")
+    monkeypatch.setattr(settings, "inbox_dir", inbox)
+    assert zip_offsets.main(["eu19"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "eu19/gtfs/ok.zip: MOTIS can open its index",
+        "eu19/netex/big.zip: MOTIS cannot open it (positions or sizes past 4 GiB)",
+        "eu19/netex/db.zip: MOTIS cannot open its index (2 of 4 members' positions as ZIP64 "
+        "placeholders); a rebuild gives MOTIS a copy it can open",
+        "eu19/netex/html.zip: index not read (IndexUnreadable)",
+    ]
+    assert zip_offsets.main([]) == 0
+    assert "other/gtfs/zou.zip: MOTIS can open its index" in capsys.readouterr().out
+    assert zip_offsets.main(["nope"]) == 1
+    assert capsys.readouterr().out == "no timetable zip found\n"
