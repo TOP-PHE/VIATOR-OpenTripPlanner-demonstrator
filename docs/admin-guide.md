@@ -3127,6 +3127,50 @@ The message usually names the file or the key MOTIS could not read (as
 build that crashed or was killed has no such message: its last progress lines and
 the end of its logs say where it was.
 
+### 6.36 A MOTIS rebuild ends `unable to open zip at …`: a timetable zip past 2 GiB
+
+**Symptom** (16 and 17 Dec 2026, eu19): the rebuild fails about 1 h 10 after
+MOTIS starts, with `unable to open zip at /inbox/eu19-transit-motis/netex/db.zip,
+error=0`, while the timetable step shows `tt 97% | Flex` (that is the end of the
+feed read before `db`: MOTIS reads the feeds one by one in the order of their
+names). Python and other tools open the same zip without complaint.
+
+**Cause**: DB's NeTEx export of 16 Dec is 2.09 GiB (1.99 GB on 25 Nov). In a zip,
+the index at the end gives each file's position in 32 bits. Some zip writers,
+Python's among them, give every position past 2 GiB in the ZIP64 form: the
+placeholder `0xFFFFFFFF`, with the real position in an extra field of that entry.
+That is valid. MOTIS reads zips with its own copy of the miniz library, which
+checks `position + size <= archive size` on the 32-bit field before reading the
+extra field, takes the placeholder for 4.29 GB, and calls the archive corrupt.
+`error=0` says nothing: it is the value the failed call returned. Newer MOTIS
+versions carry the same copy of miniz; the original miniz project fixed that
+check.
+
+**What VIATOR does** (since 17 Dec 2026): before `motis config`, the build reads
+the index of each zip MOTIS will read (the published file, or VIATOR's own copy
+for MOTIS, §6.23, §6.24). When an entry holds such a placeholder, MOTIS gets a
+copy in `graphs/motis/<sid>/_zipindex/<netex|gtfs>/<file>`: the files' bytes as
+published, and an index with each real position written in the 32-bit field. No
+file is unpacked. The copy is made again only when its source changes, and
+removed when a new version of the feed no longer needs it. The job log says so
+near its end:
+
+- `[viator] zip for MOTIS: db.zip copied with an index MOTIS can open (1234 of
+  30943 members' ZIP64 positions written as 32-bit values)`.
+
+This works up to 4 GiB. Past that a position no longer fits in 32 bits, MOTIS
+cannot read the zip at all, and the log says
+`zip for MOTIS: … not copied: some of its file positions or sizes are past 4 GiB`.
+No feed is near that today (DB 2.09 GiB). To check a zip by hand (read only, a
+few seconds):
+
+```bash
+docker compose -p viator exec -T worker python -m app.zip_offsets \
+  /data/inbox/eu19-transit-motis/netex/db.zip
+```
+
+It says, for each zip named, whether MOTIS can open its index.
+
 ## 7. Rollback
 
 If a deploy breaks production, roll back in under a minute:
