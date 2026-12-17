@@ -1550,6 +1550,87 @@ def _describe_exit(code: int) -> str:
     return f"exit {code}" + (f" - {meaning}" if meaning else "")
 
 
+# When its import throws, MOTIS (exe/main.cc, 2.11.x) prints the message, then
+# its whole configuration, and exits 1. With eu19's 105 feeds the configuration
+# alone is longer than the 32 000 characters the job log keeps: on 2026-12-16 it
+# pushed the message out of the log, and the build folder holding MOTIS's own
+# logs was deleted, so the failure could not be explained.
+_MOTIS_ERROR_PREFIX = "unable to import: "
+_MOTIS_CONFIG_DUMP = "\nconfig:\n"
+_MOTIS_ERROR_MAX_CHARS = 2_000
+# The end of the MOTIS log written last (`<build>/logs/<step>.txt`), read before
+# a failed build's folder is deleted.
+_MOTIS_LOG_TAIL_BYTES = 16 * 1024
+_MOTIS_LOG_TAIL_LINES = 12
+_MOTIS_LOG_LINE_MAX_CHARS = 300
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def _split_motis_error(stdout: str) -> tuple[str, str]:
+    """`(stdout without MOTIS's configuration dump, MOTIS's error message)`.
+
+    The message is on one line, and "" when MOTIS printed none: on success, and
+    when it crashed or was killed, which print nothing."""
+    start = stdout.find(_MOTIS_ERROR_PREFIX)
+    if start < 0:
+        return stdout, ""
+    end = stdout.find(_MOTIS_CONFIG_DUMP, start)
+    if end < 0:
+        end = len(stdout)
+    message = " ".join(stdout[start + len(_MOTIS_ERROR_PREFIX) : end].split())
+    kept = stdout[:start] + "\n[viator] motis stopped on an error: see the end of this log"
+    if end < len(stdout):
+        left_out = len(stdout) - end
+        kept += f" (the configuration it printed next is left out, {left_out} characters)"
+    return kept + "\n", _clip(message, _MOTIS_ERROR_MAX_CHARS)
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + " …"
+
+
+def _size_label(n: int) -> str:
+    return f"{n / 1e6:.1f} MB" if n >= 1_000_000 else f"{n / 1e3:.0f} kB"
+
+
+def _motis_log_tail(logs_dir: Path) -> list[str]:
+    """MOTIS's logs with their sizes, then the last lines of the one written
+    last: the step that was running when the import stopped. Read before a
+    failed build's folder is deleted, which takes these logs with it. Empty
+    when there are none."""
+    try:
+        stats = {p: p.stat() for p in logs_dir.glob("*.txt") if p.is_file()}
+    except OSError:
+        return []
+    if not stats:
+        return []
+    logs = sorted(stats, key=lambda p: (stats[p].st_mtime, p.name))
+    lines = [
+        "motis logs, last written last: "
+        + ", ".join(f"{p.name} {_size_label(stats[p].st_size)}" for p in logs)
+    ]
+    written = [p for p in logs if stats[p].st_size > 0]
+    if not written:
+        return lines
+    last = written[-1]
+    size = stats[last].st_size
+    try:
+        with last.open("rb") as fh:
+            fh.seek(max(0, size - _MOTIS_LOG_TAIL_BYTES))
+            raw = fh.read(_MOTIS_LOG_TAIL_BYTES)
+    except OSError:
+        return lines
+    text = _ANSI_ESCAPE.sub("", raw.decode("utf-8", "replace")).replace("\r", "\n")
+    tail = [line.strip() for line in text.split("\n") if line.strip()]
+    if size > _MOTIS_LOG_TAIL_BYTES:
+        tail = tail[1:]  # the first line read may start mid-line
+    lines.append(f"last lines of logs/{last.name}:")
+    lines += [
+        "  " + _clip(line, _MOTIS_LOG_LINE_MAX_CHARS) for line in tail[-_MOTIS_LOG_TAIL_LINES:]
+    ]
+    return lines
+
+
 def _motis_build_mem_limit() -> str | None:
     """The MOTIS build containers' cap (MOTIS_BUILD_MEM_LIMIT), None for none.
 
@@ -1837,6 +1918,7 @@ def run_build_motis(
             text=True,
             check=False,
         )
+        motis_stdout, motis_error = _split_motis_error(import_proc.stdout or "")
         output = (
             # Records which engine built this graph. Under the old `:latest` the
             # tag said nothing — production ran v2.10.2 for months unnoticed — so
@@ -1854,7 +1936,7 @@ def run_build_motis(
             + "[viator] motis config OK (tiles block stripped)\n"
             + (config_proc.stdout or "")
             + "\n--- motis import ---\n"
-            + (import_proc.stdout or "")
+            + motis_stdout
             + _STDERR_SEP
             + (import_proc.stderr or "")
             # Last, so that `tick()`, which keeps the output's last 32 000
@@ -1874,8 +1956,12 @@ def run_build_motis(
             # The exit status is the only trace when MOTIS is killed: its
             # stderr is empty and the progress bars stop mid-step (2026-10-02,
             # eu19 died at "tt 92% sbb: Parse Files" with nothing else).
+            # When it stops on an error instead (exit 1), its message goes last,
+            # after the end of its own logs, which go with the build's folder.
             return (
                 output
+                + "".join(f"[viator] {line}\n" for line in _motis_log_tail(staging / "logs"))
+                + (f"[viator] motis stopped on an error: {motis_error}\n" if motis_error else "")
                 + f"\n[viator] motis import failed: {_describe_exit(import_proc.returncode)}\n",
                 False,
                 "",

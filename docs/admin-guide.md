@@ -3099,6 +3099,34 @@ minutes (`Debug working docs/obbtest_run.py` runs ÖBB's `tt` step alone in the
 worker, with its own limits); `Debug working docs/diag_obb_seated_links.py` lists
 a copy's stay-seated links and the loops left.
 
+### 6.35 A MOTIS rebuild ends `motis import failed: exit 1`: where MOTIS's message is
+
+**Symptom** (16 Dec 2026, eu19): the rebuild ends `failed` after MOTIS has run
+for an hour, with `motis import failed: exit 1` and no message saying why. The
+job log starts in the middle of a configuration listing.
+
+**Cause**: exit 1 means MOTIS stopped on an error it could describe (a crash is
+exit 139, a kill exit 137). It prints the message, `unable to import: …`, then its
+whole configuration, one block per feed. With eu19's 105 feeds that listing alone
+is longer than the 32 000 characters a job log keeps, so it pushed the message out.
+MOTIS's own logs (`logs/<step>.txt`) were in the build's folder, which a failed
+build deletes, and the import container is removed when it stops.
+
+**What VIATOR does** (since 17 Dec 2026): the configuration listing is left out
+of the job log, and the log ends with:
+
+- `[viator] motis logs, last written last: osr.txt 7.6 MB, adr.txt 8 kB, tt.txt
+  4.2 MB`: MOTIS's logs, the one written last being the step that was running;
+- `[viator] last lines of logs/tt.txt:` and the last 12 lines of that log, read
+  before the folder is deleted;
+- `[viator] motis stopped on an error: …`: MOTIS's message, on one line;
+- `[viator] motis import failed: exit 1`.
+
+The message usually names the file or the key MOTIS could not read (as
+`"…netex::operätor" key "nmbssncb" not found` did for NMBS on 27 Nov, §6.23). A
+build that crashed or was killed has no such message: its last progress lines and
+the end of its logs say where it was.
+
 ## 7. Rollback
 
 If a deploy breaks production, roll back in under a minute:
