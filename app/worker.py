@@ -49,6 +49,7 @@ from . import (
     refresh_progress,
     station_builds,
     station_extract_upload,
+    zip_offsets,
 )
 from .db import SessionLocal
 from .logging_config import install_redacting_formatter, quiet_http_client_loggers
@@ -2094,11 +2095,23 @@ def _motis_timetable_path(sid: str, f: Path, motis_root: Path, notes: list[str])
     under the same file name (MOTIS names the dataset after it): a NeTEx zip
     with its calendar rewritten and its files repaired (app/netex_calendar.py),
     a GTFS zip with its padded fields trimmed (app/gtfs_motis_clean.py). The
-    copy is redone only when the source changes."""
-    original = f"/inbox/{sid}/{f.parent.name}/{f.name}"
+    copy is redone only when the source changes. Whichever of the two MOTIS
+    would read, a zip whose index MOTIS's zip reader refuses goes through one
+    more copy (`_motis_zip_index_copy`)."""
+    read = _motis_converted_copy(f, motis_root, notes) or f
+    read = _motis_zip_index_copy(read, f, motis_root, notes)
+    if read == f:
+        return f"/inbox/{sid}/{f.parent.name}/{f.name}"
+    rel = read.relative_to(Path(str(settings.graph_dir)))
+    return f"/graphs/{rel.as_posix()}"
+
+
+def _motis_converted_copy(f: Path, motis_root: Path, notes: list[str]) -> Path | None:
+    """The copy of `f` its format's converter makes for MOTIS (`_MOTIS_COPIES`),
+    None when it makes none or fails (MOTIS then reads the published file)."""
     copy = _MOTIS_COPIES.get(f.parent.name)
     if copy is None:
-        return original
+        return None
     cache = motis_root / copy.cache_dir
     dest = cache / f.name
     marker = cache / f"{f.name}.source"
@@ -2117,13 +2130,64 @@ def _motis_timetable_path(sid: str, f: Path, motis_root: Path, notes: list[str])
         # Never fail the build over this: MOTIS reads the published file.
         log.exception("%s copy for MOTIS failed for %s; using the original", copy.label, f.name)
         notes.append(f"{copy.label} for MOTIS: {f.name} not rewritten (failed), original used")
-        return original
+        return None
     if not dest.exists():
-        return original
+        return None
     summary = cached.split("\n", 1)[1] if "\n" in cached else ""
     notes.append(f"{copy.label} for MOTIS: {f.name} rewritten ({summary})")
-    rel = dest.relative_to(Path(str(settings.graph_dir)))
-    return f"/graphs/{rel.as_posix()}"
+    return dest
+
+
+# The copies of `_motis_zip_index_copy`, under graphs/motis/<sid>/, kept by the
+# prune. One folder per inbox subdir, named like it (`_zipindex/netex/db.zip`):
+# GTFS and NeTEx slots share file names, and `motis_timezones` knows a NeTEx
+# dataset by the folder its file is in.
+_ZIP_INDEX_CACHE_DIR = "_zipindex"
+
+
+def _motis_zip_index_copy(read: Path, f: Path, motis_root: Path, notes: list[str]) -> Path:
+    """`read`, or a copy of it whose central directory MOTIS's zip reader can
+    open (app/zip_offsets.py: DB's 2.09 GiB export of 16 Dec 2026 gave its
+    members' positions past 2 GiB as ZIP64 placeholders, and every eu19 rebuild
+    ended `unable to open zip`). `f` is the inbox file `read` stands for. The
+    copy is redone only when `read` changes; a zip that needs none removes the
+    copy made for an earlier version. Never fails the build: on any error
+    MOTIS reads `read` and says what it makes of it."""
+    cache = motis_root / _ZIP_INDEX_CACHE_DIR / f.parent.name
+    dest = cache / f.name
+    marker = cache / f"{f.name}.source"
+    try:
+        problem = zip_offsets.index_problem(read)
+    except (OSError, ValueError):
+        return read
+    if problem is None:
+        dest.unlink(missing_ok=True)
+        marker.unlink(missing_ok=True)
+        return read
+    if not problem.fixable:
+        notes.append(
+            f"zip for MOTIS: {f.name} not copied: some of its file positions or sizes "
+            "are past 4 GiB, which MOTIS's zip reader cannot read"
+        )
+        return read
+    try:
+        st = read.stat()
+        key = f"{zip_offsets.REWRITER_VERSION}:{read}:{st.st_size}:{st.st_mtime_ns}"
+        cached = marker.read_text(encoding="utf-8") if marker.exists() else None
+        if cached is None or cached.split("\n", 1)[0] != key or not dest.exists():
+            marker.unlink(missing_ok=True)
+            dest.unlink(missing_ok=True)
+            if zip_offsets.write_readable_copy(read, dest) is None:
+                return read
+            marker.write_text(f"{key}\n{read}", encoding="utf-8")
+    except Exception:
+        log.exception("zip index copy for MOTIS failed for %s", f.name)
+        notes.append(f"zip for MOTIS: {f.name} not copied (failed): MOTIS may not open it")
+        return read
+    notes.append(
+        f"zip for MOTIS: {f.name} copied with an index MOTIS can open ({problem.summary()})"
+    )
+    return dest
 
 
 def _prune_old_motis_imports(sid: str, keep: int) -> None:
