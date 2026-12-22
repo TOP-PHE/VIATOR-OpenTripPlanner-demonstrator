@@ -335,8 +335,18 @@ through `route_aliases`, honouring `applies_from` / `applies_until` / `scope_*` 
 
 ### 5.1 Where MOTIS carries the train number (measured 2026-11-05)
 
-The MOTIS adapter fills `train_number` with nothing today: its `published_name` and `line` are
-`routeShortName`, which is a line code for most feeds. On eu19 the number is in other fields,
+**Since 2026-12-22 the MOTIS adapter reads `tripShortName`** (canonical-journey-design.md §5.1), a
+field this measurement had not looked at. MOTIS fills it from GTFS `trip_short_name` or the NeTEx
+train number. Where to expect it, from the feeds themselves (public GTFS copies and the NAP files
+kept locally, 2026-12-22; not yet seen on an eu19 answer):
+
+| `tripShortName` | Feeds |
+|---|---|
+| has the number | Eurostar, Renfe AVE / long distance, Ouigo España, ZOU, Dutch OpenOV, Rejseplanen, HŽ; NeTEx of DELFI, ÖBB, SBB |
+| empty or `0` | SNCF, BreizhGo TER, Trenitalia France, Renfe Cercanías, Entur, Samtrafiken; NeTEx of NMBS, Trenitalia |
+
+What follows was measured before, on the other fields: `published_name` and `line` are
+`routeShortName`, which is a line code for most feeds. On eu19 the number is also in other fields,
 feed by feed (legs both sides take, §1.1 c; ÖBB's number from `(Train-No. N)` or
 `<category> <N>`):
 
@@ -350,10 +360,9 @@ feed by feed (legs both sides take, §1.1 c; ÖBB's number from `(Train-No. N)` 
 | `mav-hu` (IC), `sk-rail` | `routeShortName` `<category> <n>` | `IC 801 MECSEK`, `Os 1339` |
 | `db`, `obb`, `nl-nap`, `trenord`, `styria`, `pkp-plk_*`, `dk-rail`, SBB's foreign trains (`NoGlobalID…`) | **nowhere** in the fields VIATOR reads | `routeShortName` `83`, `A3`, `S7` |
 
-So: the adapter reads a number by a per-feed rule (a table beside `motis_adapter.py`, each rule a
-unit test from a captured leg), never "any digits in the trip id"; a feed without a rule gives
-`None` (UNKNOWN, §5 table). Whether eu19's MOTIS also returns `tripShortName` (canonical-journey
-design §5.1) is still to see on a captured answer; when present it wins over the rules.
+Not built: for the feeds that leave `tripShortName` empty (SNCF first), a per-feed rule (a table
+beside `motis_adapter.py`, each rule a unit test from a captured leg), never "any digits in the trip
+id"; until then they give `None` (UNKNOWN, §5 table). `tripShortName` wins over the rules.
 
 ---
 
@@ -742,3 +751,8 @@ on "renders `comparisons[…].pairs`" and "prints reasons with `textContent`".
   A run frozen before the setting keeps one page when it resumes. Choices: the target is VIATOR's
   journeys as the scorer reads them (from the run's departure time); a cell where VIATOR found
   nothing asks one page.
+- 2026-12-22 — §5.1: the MOTIS adapter reads the train number from `tripShortName`. More legs have a
+  number on both sides, so more pairs are decided by it: an equal number agrees where the line codes
+  did not, and a different one vetoes the pair unless the leg has the same minutes (M2). Runs scored
+  before are not comparable leg by leg. To check on a coverage run: the share of legs with a number on
+  both sides (40 % in §1.1 c) and the new `train_number_differs` by feed (Styria's course ids first).

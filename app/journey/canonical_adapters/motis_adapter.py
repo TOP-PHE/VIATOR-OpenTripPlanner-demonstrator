@@ -10,12 +10,16 @@ Barcelona Sants, 2026-06-19) and the live eu19 session:
   feeds: only `eurostar` puts a UIC there (`8400058` = ÖBB HAFAS's `extId`), `nl-nap` a local
   short code (`1101`), IDFM/OURA/transilien platform ordinals. So it is kept as a code and
   trusted as a UIC only when UIC-shaped (`signature.stop_token`);
-- no leg distance, and no train number field: MOTIS reads only `trainNumbers` / a `TripNr`
-  key from NeTEx, and NMBS gives none.
+- no leg distance;
+- `tripShortName` carries the train number, as the feed writes it (`train_number_from`): GTFS
+  `trip_short_name`, or for NeTEx the number of `TrainNumberRef`, else of a `TripNr` key, `0`
+  when the file gives neither (NMBS, Trenitalia).
 """
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -26,11 +30,11 @@ from ..canonical import (
     CanonicalOperator,
     CanonicalService,
     JourneySource,
+    TransportMode,
     mode_family,
 )
 from ..trip_normalize import clean_operator_name
 from ._common import (
-    ADAPTER_VERSION,
     continuous_mode,
     is_timed_mode,
     location,
@@ -41,6 +45,46 @@ from ._common import (
     timing,
     viator_stop_place,
 )
+
+# 2: `train_number` read from `tripShortName`; a journey stored with 1 has none.
+ADAPTER_VERSION = 2
+
+# The words of a trip's short name: `E (HL 8002)` is `E`, `HL`, `8002`.
+_WORDS = re.compile(r"[^\s()\[\],;]+")
+_NUMBER_WORD = re.compile(r"(\d{1,6})([a-z]?)", re.IGNORECASE)
+_LABEL_SEPARATORS = re.compile(r"[\s\-._]+")
+
+
+def train_number_from(short_name: Any, line: str | None = None) -> str | None:
+    """The train number in a rail trip's `tripShortName`, None when it states no single one.
+
+    The number is the only word made of 1 to 6 digits, with or without a letter: `ICE 15` gives
+    `15`, `R1 - 10101` `10101`, `IC 801 MECSEK` `801`. None for a name (`Tallinn - Rapla`), an
+    internal code (`AW303100`), a train of two numbers (`50438/9`) and `0`. Padding zeros are
+    dropped (`083651`), and so is the `8` French regional feeds put before a five-digit TER
+    number (`881854` is TER 81854).
+
+    A number of one or two digits is not read when the whole name repeats the leg's line: `S 7`
+    on the line `S7` names the line."""
+    text = unicodedata.normalize("NFKC", str(short_name or "")).strip()
+    found = [m for m in map(_NUMBER_WORD.fullmatch, _WORDS.findall(text)) if m is not None]
+    if len(found) != 1:
+        return None
+    digits = found[0].group(1).lstrip("0")
+    if not digits:
+        return None
+    if len(digits) < 3 and line and _same_label(text, line):
+        return None
+    if len(digits) == 6 and digits.startswith("8"):
+        digits = digits[1:]
+    return digits + found[0].group(2)
+
+
+def _same_label(left: str, right: str) -> bool:
+    def compact(text: str) -> str:
+        return _LABEL_SEPARATORS.sub("", unicodedata.normalize("NFKC", text).casefold())
+
+    return compact(left) == compact(right)
 
 
 def feed_id_from_motis_id(motis_id: str | None) -> str | None:
@@ -123,9 +167,14 @@ def _leg(leg: Mapping[str, Any]) -> CanonicalLeg:
     service = None
     if timed:
         line = text_or_none(leg.get("routeShortName"))
+        family = mode_family(str(mode))
         service = CanonicalService(
-            mode=mode_family(str(mode)),
+            mode=family,
             line=line,
+            # Rail only: a bus or tram trip has a number too, but a course's, not a train's.
+            train_number=train_number_from(leg.get("tripShortName"), line)
+            if family == TransportMode.RAIL
+            else None,
             published_name=line,
             route_long_name=text_or_none(leg.get("routeLongName")),
             line_ref=text_or_none(leg.get("routeId")),

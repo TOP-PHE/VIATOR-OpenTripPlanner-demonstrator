@@ -23,7 +23,7 @@ Top-level: `{ from, to, direct[], itineraries[], previousPageCursor, nextPageCur
 Each `Itinerary`: `startTime`, `endTime` (ISO date-time), `duration` (seconds),
 `transfers`, `legs[]`. Each `Leg`: `startTime`, `endTime` (ISO), `mode`,
 `from`, `to` (`Place` = `{name, latitude, longitude, stopId?}`), and optional
-`route`, `routeShortName`, `agency`, `headsign`, `tripId`,
+`route`, `routeShortName`, `tripShortName`, `agency`, `headsign`, `tripId`,
 `intermediateStops[]`. So compared to OTP every time field is already ISO and
 every place coordinate is already a float — no epoch-ms or coordinate
 unpacking gymnastics here.

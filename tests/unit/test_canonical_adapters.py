@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import copy
 from datetime import UTC, datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from app.journey.canonical import CanonicalJourney, TransportMode, mode_family
 from app.journey.canonical_adapters import hafas_adapter, motis_adapter, ojp_adapter, otp_adapter
+from app.journey.matching.identifiers import Agreement, compare_services
 from app.network_coverage import oebb_journeys
 from tests.unit import canonical_fixtures as fx
 
@@ -57,7 +59,73 @@ def test_motis_service_and_operator() -> None:
     assert s7.operator.name == "GKB"
     eurostar = _motis()[1].legs[0].service
     assert eurostar.operator.name == "EUROSTAR"  # the DELFI code prefix is removed
-    assert eurostar.train_number is None  # MOTIS gives none the client reads
+    assert eurostar.train_number is None  # the answer has no `tripShortName`
+
+
+@pytest.mark.parametrize(
+    ("short_name", "line", "number"),
+    [
+        # As the feeds write it (public rail feeds and the NAP NeTEx files, 2026-12-22).
+        ("9423", "FRPNO -> DEBEC", "9423"),  # Eurostar
+        ("ICE 15", "79", "15"),  # DELFI
+        ("083651", "RB56", "83651"),  # DELFI, padded
+        ("09725", "AVE", "9725"),  # Renfe, padded
+        ("004105", "IC", "4105"),  # Rejseplanen, padded
+        ("TGV 6461", "TGV", "6461"),  # Ouigo España
+        ("RJ 251", "RJ 251", "251"),  # Austrian railways
+        ("R1 - 10101", "R1", "10101"),  # Trenord
+        ("E (HL 8002)", "E", "8002"),  # Finnish commuter trains
+        ("113 Silesia (Px61)", "EC", "113"),  # Polish trains
+        ("IC 801 MECSEK", None, "801"),
+        ("601A", "IC", "601A"),
+        ("881854", "SUD_IV15", "81854"),  # ZOU: TER 81854
+        ("732277", "RS11", "732277"),  # a six-digit number that is no TER's
+        # No single train number.
+        ("0", "IC", None),  # NMBS: MOTIS's number for a file without one
+        ("", "IC", None),
+        (None, "IC", None),
+        ("Tallinn - Rapla", "R21", None),  # Elron
+        ("50438/9", "AR", None),  # Polish trains: 50438 and 50439
+        ("EC 141 / 142", "EC", None),
+        ("AW303100", "TfW Rail", None),  # Great Britain: an internal code
+        ("3100007", "Wendelsteinbahn", None),
+        ("S 7", "S7", None),  # the line, not a train
+        ("78", "78", None),
+    ],
+)
+def test_motis_train_number_as_the_feeds_write_it(
+    short_name: str | None, line: str | None, number: str | None
+) -> None:
+    assert motis_adapter.train_number_from(short_name, line) == number
+
+
+def _motis_service(mode: str, **fields: Any) -> Any:
+    plan = copy.deepcopy(fx.MOTIS_PLAN)
+    plan["itineraries"][0]["legs"][1].update(mode=mode, **fields)
+    return motis_adapter.journeys_from_plan(plan, session_id="eu19")[0].legs[1].service
+
+
+def test_motis_train_number_is_read_on_rail_legs_only() -> None:
+    s7 = _motis_service("REGIONAL_RAIL", tripShortName="4512")
+    assert (s7.train_number, s7.line, s7.published_name) == ("4512", "S7", "S7")
+    assert _motis_service("HIGHSPEED_RAIL", tripShortName="ICE 15").train_number == "15"
+    for mode in ("BUS", "TRAM", "SUBWAY", "FERRY"):
+        assert _motis_service(mode, tripShortName="4512").train_number is None
+
+
+def test_motis_train_number_agrees_with_oebbs_on_the_same_train() -> None:
+    """The case this field is for: MOTIS's line code says nothing, both numbers do."""
+    rj = _hafas()[0].legs[0].service
+    same = _motis_service("HIGHSPEED_RAIL", routeShortName="83", tripShortName="RJ 1141")
+    other = _motis_service("HIGHSPEED_RAIL", routeShortName="83", tripShortName="001143")
+    unnumbered = _motis_service("HIGHSPEED_RAIL", routeShortName="83", tripShortName="0")
+    assert compare_services(same, rj).agreement is Agreement.AGREE
+    assert compare_services(other, rj).agreement is Agreement.CONFLICT
+    assert compare_services(unnumbered, rj).kind != "number"
+
+
+def test_motis_journeys_say_which_adapter_read_them() -> None:
+    assert {journey.source.adapter_version for journey in _motis()} == {2}
 
 
 def test_motis_leg_kinds_and_the_walk_only_journey() -> None:
