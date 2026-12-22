@@ -337,13 +337,19 @@ through `route_aliases`, honouring `applies_from` / `applies_until` / `scope_*` 
 
 **Since 2026-12-22 the MOTIS adapter reads `tripShortName`** (canonical-journey-design.md §5.1), a
 field this measurement had not looked at. MOTIS fills it from GTFS `trip_short_name` or the NeTEx
-train number. Where to expect it, from the feeds themselves (public GTFS copies and the NAP files
-kept locally, 2026-12-22; not yet seen on an eu19 answer):
+train number. Measured on eu19 the same day (1 189 different trains between 160 pairs of coverage
+hubs): 55 % have a value, 28 % an empty field, 17 % `0`:
 
 | `tripShortName` | Feeds |
 |---|---|
-| has the number | Eurostar, Renfe AVE / long distance, Ouigo España, ZOU, Dutch OpenOV, Rejseplanen, HŽ; NeTEx of DELFI, ÖBB, SBB |
-| empty or `0` | SNCF, BreizhGo TER, Trenitalia France, Renfe Cercanías, Entur, Samtrafiken; NeTEx of NMBS, Trenitalia |
+| has the number | `sbb`, `db`, `obb`, `styria`, `nl-nap`, `cfl`, `eurostar`, `cp`, `renfe-avld`, `renfe-fr`, `cis-cz`, `hzpp`, `vr`, `zou`, `rgiondespaysde-2` (Aléop), `dk-rail`; `pkp-plk` except its trains of two numbers |
+| a value that is no single number, read as `None` | `pkp-plk` long distance (`5402/3 Ex04`), `transilien` (`141568-141569`), `idfm` (`PPIT22`), `gb-rail` (`GR518000`), `elron` (`Riia-Tallinn`) |
+| `0` | `trenitalia`, `nmbs`, `italo`, `trenord` |
+| empty | `sncf`, `breizhgo`, `rgionbretagne`, `trenital-fr`, `mav-hu`, `gtfs-sverige-3`, `entur-no`, `renfe-cerc`, `euskotren`, `ro-rail`, `vivi`, `lt-all` |
+
+Styria's is the public number, not a course id: its S7 `8410` is ÖBB's `S 7 (Train-No. 8410)` Köflach –
+Graz. ÖBB gives a Polish train of two numbers one of them (`IC 53110`); which one depends on the
+section, so the pair stays `None`.
 
 What follows was measured before, on the other fields: `published_name` and `line` are
 `routeShortName`, which is a line code for most feeds. On eu19 the number is also in other fields,
@@ -755,4 +761,4 @@ on "renders `comparisons[…].pairs`" and "prints reasons with `textContent`".
   number on both sides, so more pairs are decided by it: an equal number agrees where the line codes
   did not, and a different one vetoes the pair unless the leg has the same minutes (M2). Runs scored
   before are not comparable leg by leg. To check on a coverage run: the share of legs with a number on
-  both sides (40 % in §1.1 c) and the new `train_number_differs` by feed (Styria's course ids first).
+  both sides (40 % in §1.1 c) and the new `train_number_differs` by feed.

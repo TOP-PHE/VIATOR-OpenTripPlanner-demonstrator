@@ -76,6 +76,8 @@ def test_motis_service_and_operator() -> None:
         ("R1 - 10101", "R1", "10101"),  # Trenord
         ("E (HL 8002)", "E", "8002"),  # Finnish commuter trains
         ("113 Silesia (Px61)", "EC", "113"),  # Polish trains
+        ("8410", "S7", "8410"),  # Styria's GKB
+        ("834358", "P54", "34358"),  # a TER in the Swiss file
         ("IC 801 MECSEK", None, "801"),
         ("601A", "IC", "601A"),
         ("881854", "SUD_IV15", "81854"),  # ZOU: TER 81854
@@ -86,6 +88,9 @@ def test_motis_service_and_operator() -> None:
         (None, "IC", None),
         ("Tallinn - Rapla", "R21", None),  # Elron
         ("50438/9", "AR", None),  # Polish trains: 50438 and 50439
+        ("5402/3 Ex04", "EIP", None),
+        ("141568-141569", "C", None),  # Transilien, two numbers
+        ("PPIT22", "B", None),  # Île-de-France: a mission code
         ("EC 141 / 142", "EC", None),
         ("AW303100", "TfW Rail", None),  # Great Britain: an internal code
         ("3100007", "Wendelsteinbahn", None),
