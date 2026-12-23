@@ -129,7 +129,7 @@ neutral in its keys but not in its values.
 | Key | MOTIS | OTP | HAFAS (`/journey`) | HAFAS (coverage R9) | OJP |
 |---|---|---|---|---|---|
 | `route_short_name` | GTFS/NeTEx line (`S7`, `17`) | line (`IC5`) | `prod.addName`/`nameS`, else `prod.name` | `route_name` = `prod.name` (`RJ 1141`, `S 7`), else line | `PublishedServiceName`, else `PublicCode` |
-| train number | not a field (MOTIS reads `trainNumbers` only; NMBS gives 0) | not a field | inside `prod.name` | inside `route_name` | inside `PublishedServiceName` |
+| train number | not a field then; `tripShortName` since 2026-12-22 (§5.1) | not a field | inside `prod.name` | inside `route_name` | inside `PublishedServiceName` |
 | `mode` | engine detail: `HIGHSPEED_RAIL`, `REGIONAL_RAIL`, `LONG_DISTANCE`… | `RAIL` | `_map_cat_to_mode` (`RAIL`, `BUS`, `TRAM`…) | twin `_hafas_cat_to_mode` | `PtMode` upper-cased |
 | `from_stop_id` | `<feed>_<local>` (platform level) + `stop_code`, `parent_id` | `<feed>:<local>` | **raw HAFAS lid** (`A=1@O=…@X=…@L=…`) | `from_uic` = `UIC:`/`OEBB:` token | `ch:1:sloid:…` |
 | `departure_at` | MOTIS string as returned | UTC `+00:00` | UTC `+00:00` | naive Vienna | UTC `+00:00` |
@@ -399,7 +399,7 @@ what hid the `extract_uic` bug).
 | leg `kind` | `mode` ∈ {WALK, BIKE, CAR…} → `continuous` (`transfer` between two transit legs), else `timed` | |
 | `service.mode` / leg `source_mode` | `mode` folded / raw | fixes §1.3 |
 | `service.line`, `published_name` | `routeShortName` | |
-| `service.train_number` | `tripShortName` when numeric (MOTIS reads NeTEx `TrainNumber`; NMBS gives 0 → `None`) | to confirm on a captured eu19 answer. Not filled yet. Measured 2026-11-05 on a coverage run: on eu19 the number sits in `headsign` (SNCF feeds) or `tripId` (SNCF, Eurostar, SBB, Renfe, Vy), and in no field for DB, ÖBB, NS, Trenord, Styria, PKP: per-feed rules in journey-matching-engine-design.md §5.1 |
+| `service.train_number` | `tripShortName`, rail legs only (`motis_adapter.train_number_from`) | the only word of 1–6 digits (`ICE 15` → `15`), padding zeros dropped (`083651` → `83651`), `881854` → `81854` (French TER); `None` for `0` (a NeTEx file without numbers: NMBS), a name, an internal code (`AW303100`), two numbers (`50438/9`), or a label of one or two digits that repeats the line. Feeds that leave it empty (SNCF, Entur) carry the number elsewhere: journey-matching-engine-design.md §5.1 |
 | `route_long_name`, `line_ref`, `journey_ref`, `destination_text` | `routeLongName`, `routeId`, `tripId`, `headsign` | |
 | operator | `agencyName` (cleaned), `agencyId`, `agencyUrl` | |
 | stop place / quay | `stopId` (quay ref), `parentId` (stop place ref), `name`, `lat`/`lon`, `stopCode` → `codes.GTFS_STOP_CODE`, `uic` only when UIC-shaped | step 0b of today's rules |
@@ -742,3 +742,5 @@ Risks:
   ÖBB stop by its number in `COVERAGE_OEBB_STOP_SERIES`; a code of several stations places
   nothing; answers kept 6 h in the process, a failure keeps nothing. Not wired: #304's engine
   calls it where it compares, which is also where the planned live check moves.
+- 2026-12-22 — §5.1 MOTIS `service.train_number` is filled from `tripShortName` (MOTIS adapter version 2); a
+  journey stored before has none.
