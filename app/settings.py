@@ -34,11 +34,14 @@ def headroom_gb_or_default(value: Any, default: int, name: str) -> int:
     return default
 
 
-# Default and smallest accepted value of the whole-number build settings.
+# Default and smallest accepted value of the whole-number settings.
 _WHOLE_NUMBER_SETTINGS = {
     "build_min_free_gb": (30, 0),
     "build_max_hours": (12, 0),
     "graph_builds_kept": (2, 1),
+    "db_pool_size": (10, 1),
+    "db_max_overflow": (10, 0),
+    "db_pool_timeout_seconds": (30, 1),
 }
 
 
@@ -90,6 +93,18 @@ def jwt_secret_problem(secret: str) -> str | None:
 class Settings(BaseSettings):
     # Persistence
     database_url: str = "postgresql+psycopg://otp:otp@postgres:5432/otp"
+    # Connections each process (web, worker) keeps to postgres (app/db.py): a
+    # pool of `db_pool_size`, plus up to `db_max_overflow` opened when it is
+    # busy. A request that finds all of them taken waits `db_pool_timeout_seconds`,
+    # then fails. 10 + 10 covers the 20 journey searches web runs at once
+    # (MAX_CONCURRENT_JOURNEYS); web and worker together stay well under the
+    # server's 100 connections, with room for the station module's 12.
+    db_pool_size: int = 10
+    db_max_overflow: int = 10
+    db_pool_timeout_seconds: int = 30
+    # How postgres names this process's connections (`pg_stat_activity`,
+    # `pg_stat_statements`): docker-compose.yml sets `viator-web`, `viator-worker`.
+    db_application_name: str = "viator"
     inbox_dir: Path = Path("/data/inbox")
     graph_dir: Path = Path("/data/graphs")
 
