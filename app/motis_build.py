@@ -67,7 +67,7 @@ _UNITS = {
     "GB": 2**30,
     "TB": 2**40,
 }
-_USAGE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\b", re.IGNORECASE)
+_USAGE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([KMGT]?i?B)\b", re.IGNORECASE | re.ASCII)
 
 
 Runner = Callable[..., Any]
