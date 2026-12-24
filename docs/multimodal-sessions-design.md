@@ -4,8 +4,9 @@ How VIATOR goes from a rail planner to a planner that carries **all public trans
 (metro, tram, city and regional bus, boat, cable car) on a server whose memory is limited,
 accepting that builds and some answers take longer.
 
-**Status**: Proposal. Step 1 (one mode vocabulary, `app/modes.py`) is coded stand-alone:
-nothing in the application calls it yet. Steps 2 to 6 are not started.
+**Status**: Proposal. Step 1 (one mode vocabulary, `app/modes.py`) is coded. Step 2 is started: a
+cross-border derived provider chooses its mode groups (§4, step 2, "Done"). Steps 3 to 6 are not
+started.
 **First target**: a new MOTIS session holding France + Switzerland, all modes.
 **Audience**: platform admins, implementers.
 
@@ -113,6 +114,18 @@ Not done in step 1: replacing the existing code. Each replacement is a small lat
   groups, then reviewed by the operator. Several hundred French feeds cannot be typed by hand.
 - Each feed is checked alone before the build (does it open, does it have service in the coming
   weeks, what is its licence) so that one bad feed does not cost a whole build.
+
+Done:
+
+- A cross-border derived provider stores `timetable.modes`; the session form shows one tick box per
+  group in place of "Rail routes only"; `filter_to_cross_border(groups=…)` keeps the candidate
+  routes by group. A provider saved with `rail_only` alone behaves as before.
+
+Left:
+
+- A mode filter for an ordinary (not derived) GTFS provider. A NeTEx feed cannot be filtered this
+  way: its routes carry no `route_type`.
+- The generated provider list and the per-feed checks.
 
 ### Step 3 — a staged MOTIS build
 

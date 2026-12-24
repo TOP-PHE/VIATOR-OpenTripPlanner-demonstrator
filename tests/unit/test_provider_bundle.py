@@ -11,6 +11,8 @@ machinery reads.
 
 from __future__ import annotations
 
+from typing import Any, ClassVar
+
 import pytest
 
 # ─────────────────────── normalize_providers ───────────────────────
@@ -381,6 +383,52 @@ class TestCrossBorderFilterSource:
                     "home_country": "Spain",
                 }
             )
+
+    _LINK: ClassVar[dict[str, Any]] = {
+        "format": "gtfs",
+        "source": "cross_border_filter",
+        "derived_from": {"session_id": "nap-sp-rail", "provider_id": "RENFE"},
+    }
+
+    def test_modes_default_to_rail_alone(self):
+        tt = self._one(dict(self._LINK))
+        assert tt["modes"] == ["rail"]
+        assert tt["rail_only"] is True
+
+    def test_rail_only_false_means_every_group(self):
+        from app import modes
+
+        tt = self._one({**self._LINK, "rail_only": False})
+        assert tt["modes"] == list(modes.ALL_GROUPS)
+        assert tt["rail_only"] is False
+
+    def test_modes_are_cleaned_and_win_over_rail_only(self):
+        tt = self._one(
+            {**self._LINK, "modes": ["bus", " Urban ", "rail", "bus"], "rail_only": True}
+        )
+        assert tt["modes"] == ["rail", "urban", "bus"]  # the vocabulary's order, no duplicate
+        assert tt["rail_only"] is False  # rail is no longer the only group
+
+    def test_modes_rail_alone_keeps_rail_only_true(self):
+        tt = self._one({**self._LINK, "modes": ["rail"], "rail_only": False})
+        assert tt["modes"] == ["rail"]
+        assert tt["rail_only"] is True
+
+    @pytest.mark.parametrize("bad", [[], ["metro"], "rail", ["rail", 3]])
+    def test_bad_modes_rejected(self, bad):
+        with pytest.raises(ValueError, match=r"providers\[0\]\.timetable\.modes"):
+            self._one({**self._LINK, "modes": bad})
+
+    def test_stored_block_read_for_the_filter(self):
+        from app import modes
+        from app.ingestion import derived_mode_groups
+
+        assert derived_mode_groups({}) == ("rail",)
+        assert derived_mode_groups({"rail_only": False}) == modes.ALL_GROUPS
+        assert derived_mode_groups({"modes": ["urban", "rail"]}) == ("rail", "urban")
+        # A stored value that no longer validates never widens the filter.
+        assert derived_mode_groups({"modes": ["metro"]}) == ("rail",)
+        assert derived_mode_groups({"rail_only": "yes"}) == ("rail",)
 
     def test_non_bool_rail_only_rejected(self):
         with pytest.raises(ValueError, match=r"rail_only"):

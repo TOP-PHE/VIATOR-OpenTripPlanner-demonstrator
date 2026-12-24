@@ -71,10 +71,12 @@ import logging
 import re
 import zipfile
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+
+from . import modes
 
 log = logging.getLogger(__name__)
 
@@ -256,12 +258,22 @@ class CrossBorderStats:
     # v0.1.38 — origin-ownership home country (ISO-2). When set, only trips
     # departing this country were kept; None = both directions kept.
     home_country: str | None = None
+    # The mode groups (`app.modes`) whose routes were candidates. `routes_rail`
+    # counts those candidates: the rail routes when rail is the only group (the
+    # default), every route when all groups are asked.
+    groups: tuple[str, ...] = (modes.GROUP_RAIL,)
+
+    def _candidates_label(self) -> str:
+        if self.groups == modes.ALL_GROUPS:
+            return "routes"
+        return "+".join(self.groups) + " routes"
 
     def summary_line(self) -> str:
         combos = ", ".join(f"{k}:{v}" for k, v in sorted(self.country_combos.items()))
         home = f" home={self.home_country}" if self.home_country else ""
         return (
-            f"cross-border filter:{home} kept {self.routes_kept}/{self.routes_rail} rail routes "
+            f"cross-border filter:{home} kept {self.routes_kept}/{self.routes_rail} "
+            f"{self._candidates_label()} "
             f"(of {self.routes_total} total), "
             f"{self.trips_kept}/{self.trips_total} trips, "
             f"{self.stops_kept}/{self.stops_total} stops "
@@ -548,17 +560,21 @@ def filter_to_cross_border(
     *,
     rail_only: bool = True,
     home_country: str | None = None,
+    groups: Iterable[str] | None = None,
 ) -> CrossBorderStats:
     """Filter a GTFS feed to only cross-border routes. Returns run stats.
 
-    A route is kept iff (a) it is a rail route -- when ``rail_only`` (the
-    default) -- and (b) its stops span 2+ recognised UIC country prefixes
-    (see module docstring). The dependent files are cascade-filtered so the
-    output is a valid, self-consistent GTFS containing only the kept
+    A route is kept iff (a) its mode is one of the candidate groups -- rail
+    alone by default -- and (b) its stops span 2+ recognised UIC country
+    prefixes (see module docstring). The dependent files are cascade-filtered
+    so the output is a valid, self-consistent GTFS containing only the kept
     routes' data.
 
-    Set ``rail_only=False`` to classify every mode -- useful only for feeds
-    you already know are rail-only.
+    ``groups`` names the candidate mode groups of `app.modes` (``["rail",
+    "urban"]``...). When it is None the older ``rail_only`` decides: true
+    (the default) is rail alone, false is every group. Every group means no
+    mode filter at all: a route whose ``route_type`` is not a number is then
+    a candidate too, as with ``rail_only=False``.
 
     ``home_country`` (ISO-2, e.g. ``"FR"``) enables *origin-country
     ownership* for cross-NAP federation: only trips that **depart** that
@@ -572,6 +588,11 @@ def filter_to_cross_border(
     input_zip = Path(input_zip)
     output_zip = Path(output_zip)
     stats = CrossBorderStats()
+    stats.groups = (
+        modes.groups_from_rail_only(rail_only)
+        if groups is None
+        else modes.validate_groups(list(groups))
+    )
 
     home_prefix: str | None = None
     if home_country:
@@ -592,20 +613,20 @@ def filter_to_cross_border(
         # Read routes up-front so classification can be restricted to rail.
         route_fields, route_rows = _read_csv(zin, _ROUTES)
         stats.routes_total = len(route_rows)
-        if rail_only:
+        if stats.groups == modes.ALL_GROUPS:
+            rail_route_ids = {r.get("route_id", "") for r in route_rows}
+        else:
             rail_route_ids = {
                 r.get("route_id", "")
                 for r in route_rows
-                if _is_rail_route_type(r.get("route_type"))
+                if modes.route_type_in_groups(r.get("route_type"), stats.groups)
             }
-        else:
-            rail_route_ids = {r.get("route_id", "") for r in route_rows}
         stats.routes_rail = len(rail_route_ids)
 
         trip_fields, trip_rows = _read_csv(zin, _TRIPS)
         stats.trips_total = len(trip_rows)
-        # Only rail routes' trips feed the cross-border classification; a
-        # non-rail trip maps to no route here and is skipped in pass 1.
+        # Only the candidate routes' trips feed the cross-border classification;
+        # a trip of another mode maps to no route here and is skipped in pass 1.
         trip_route = {
             t.get("trip_id", ""): t.get("route_id", "")
             for t in trip_rows
@@ -703,6 +724,13 @@ def _main() -> int:
         help="consider every route_type, not just rail (default: rail only)",
     )
     parser.add_argument(
+        "--modes",
+        metavar="GROUPS",
+        default=None,
+        help=f"comma-separated mode groups to consider, of {', '.join(modes.ALL_GROUPS)} "
+        "(e.g. rail,urban); wins over --all-modes",
+    )
+    parser.add_argument(
         "--home-country",
         metavar="ISO2",
         default=None,
@@ -713,7 +741,11 @@ def _main() -> int:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     stats = filter_to_cross_border(
-        args.input, args.output, rail_only=not args.all_modes, home_country=args.home_country
+        args.input,
+        args.output,
+        rail_only=not args.all_modes,
+        home_country=args.home_country,
+        groups=args.modes.split(",") if args.modes else None,
     )
     print(stats.summary_line())
     return 0 if stats.routes_kept > 0 else 1

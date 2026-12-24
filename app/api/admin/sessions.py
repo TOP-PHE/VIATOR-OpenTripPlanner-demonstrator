@@ -1783,8 +1783,8 @@ async def _filter_derived_provider(
             xb.filter_to_cross_border,
             src_slot,
             out_tmp,
-            rail_only=bool(tt.get("rail_only", True)),
             home_country=tt.get("home_country"),
+            groups=ingestion.derived_mode_groups(tt),
         )
     except Exception as exc:  # a malformed source feed shouldn't 500 the refresh
         # Log only the exception type — session/provider ids + exc are operator-
