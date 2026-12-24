@@ -130,14 +130,27 @@ def session(client: TestClient, admin: dict[str, str], monkeypatch: pytest.Monke
         json={"id": _SID, "name": "FR + CH all modes", "category": "NAP", "config": {}},
     )
     assert r.status_code == 201, r.text
+
+    # The country gate of a save: a country needs stations in master_stations.
+    from app.db import SessionLocal
+    from app.models import MasterStation
+
+    with SessionLocal() as db:
+        db.add(MasterStation(uic="8727100", name="Paris Gare de Lyon", country_iso="FR"))
+        db.add(MasterStation(uic="8503000", name="Zürich HB", country_iso="CH"))
+        db.commit()
     return _SID
 
 
-def _stored_provider_ids(client: TestClient, admin: dict[str, str]) -> list[str]:
-    r = client.get(f"/api/sessions/{_SID}", headers=admin)
-    assert r.status_code == 200, r.text
-    providers = (r.json().get("config") or {}).get("sources", {}).get("providers") or []
-    return [p["id"] for p in providers]
+def _stored_provider_ids() -> list[str]:
+    from app.db import SessionLocal
+    from app.models import Session as SessionRow
+
+    with SessionLocal() as db:
+        row = db.get(SessionRow, _SID)
+        assert row is not None
+        providers = (row.config or {}).get("sources", {}).get("providers") or []
+        return [p["id"] for p in providers]
 
 
 def test_options(client: TestClient, admin: dict[str, str], session: str) -> None:
@@ -167,7 +180,7 @@ def test_preview_lists_every_feed_and_saves_nothing(
     (old,) = [f for f in body["feeds"] if f["status"] == "skipped"]
     assert (old["reason"], old["reason_text"]) == ("expired", "its last day of service is past")
     assert body["totals"]["feeds_kept"] == 3
-    assert _stored_provider_ids(client, admin) == []
+    assert _stored_provider_ids() == []
 
 
 def test_preview_by_mode(client: TestClient, admin: dict[str, str], session: str) -> None:
@@ -196,7 +209,7 @@ def test_adding_saves_the_ticked_feeds_only(
     assert r.status_code == 200, r.text
     body = r.json()
     assert sorted(body["added"]) == ["CHGTFS", "TDG11"]
-    assert sorted(_stored_provider_ids(client, admin)) == ["CHGTFS", "TDG11"]
+    assert sorted(_stored_provider_ids()) == ["CHGTFS", "TDG11"]
 
     stored = {p["id"]: p for p in body["config"]["sources"]["providers"]}
     assert stored["TDG11"]["timetable"] == {
@@ -229,4 +242,4 @@ def test_adding_nothing_ticked_saves_nothing(
     )
     assert r.status_code == 200, r.text
     assert r.json()["added"] == [] and r.json()["config"] is None
-    assert _stored_provider_ids(client, admin) == []
+    assert _stored_provider_ids() == []
