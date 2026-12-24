@@ -2448,14 +2448,16 @@ function genNumber(n) {
   return n === null || n === undefined ? '' : Number(n).toLocaleString('en');
 }
 
+const GEN_REVIEW_NOTE = '<span class="gen-flag" title="Its dataset holds several GTFS files: they may be separate networks or the same network twice.">⚠ several files in its dataset</span>';
+
 function genFeedRowHTML(f) {
-  const kept = f.status === 'kept';
-  const tick = kept
-    ? `<input type="checkbox" class="gen-pick" value="${escAttr(f.provider_id)}" ${f.shares_dataset ? 'data-review="1"' : ''} checked>`
-    : '';
-  const note = kept
-    ? (f.shares_dataset ? '<span class="gen-flag" title="Its dataset holds several GTFS files: they may be separate networks or the same network twice.">⚠ several files in its dataset</span>' : '')
-    : escHTML(f.reason_text || f.reason || '');
+  let tick = '';
+  let note = escHTML(f.reason_text || f.reason || '');
+  if (f.status === 'kept') {
+    const review = f.shares_dataset ? 'data-review="1"' : '';
+    tick = `<input type="checkbox" class="gen-pick" value="${escAttr(f.provider_id)}" ${review} checked>`;
+    note = f.shares_dataset ? GEN_REVIEW_NOTE : '';
+  }
   return `<tr>
     <td>${tick}</td>
     <td>${escHTML(f.country)}</td>

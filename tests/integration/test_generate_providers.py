@@ -173,7 +173,9 @@ def test_preview_lists_every_feed_and_saves_nothing(
     r = client.post(_URL, headers=admin, json={"countries": ["FR", "CH"]})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["preview"] is True and body["added"] == [] and body["config"] is None
+    assert body["preview"] is True
+    assert body["added"] == []
+    assert body["config"] is None
     by_id = {f["provider_id"]: f for f in body["feeds"] if f["provider_id"]}
     assert set(by_id) == {"CHGTFS", "TDG11", "TDG12"}
     assert by_id["TDG11"]["groups"] == ["urban", "bus"]
@@ -241,5 +243,6 @@ def test_adding_nothing_ticked_saves_nothing(
         _URL, headers=admin, json={"countries": ["FR"], "preview": False, "provider_ids": []}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["added"] == [] and r.json()["config"] is None
+    assert r.json()["added"] == []
+    assert r.json()["config"] is None
     assert _stored_provider_ids() == []

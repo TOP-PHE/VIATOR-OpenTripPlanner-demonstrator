@@ -67,7 +67,8 @@ def _one(dataset: dict[str, Any], **kwargs: Any) -> npl.Row:
 
 def test_a_feed_becomes_a_provider_fetched_through_the_tdg_resolver() -> None:
     row = _one(_dataset("Réseau urbain Tango", [_resource(81234, ["bus", "tramway"])]))
-    assert row.kept and row.reason is None
+    assert row.kept
+    assert row.reason is None
     assert row.groups == ("urban", "bus")  # the vocabulary's order
     assert (row.licence, row.first_day, row.last_day) == ("lov2", "2026-09-01", "2027-07-04")
     assert (row.trips, row.stops) == (1000, 200)
@@ -227,7 +228,8 @@ def test_long_label_is_cut() -> None:
 def test_switzerland_is_one_national_feed() -> None:
     result = npl.generate(_options(("CH",)))
     (row,) = result.rows
-    assert row.kept and row.groups == modes.ALL_GROUPS
+    assert row.kept
+    assert row.groups == modes.ALL_GROUPS
     assert row.provider is not None
     assert row.provider["timetable"]["resolver"] == {
         "type": "permalink",

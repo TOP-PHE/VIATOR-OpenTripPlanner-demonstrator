@@ -3051,17 +3051,7 @@ async def generate_providers(
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    catalogue: list[dict[str, Any]] = []
-    if nap_provider_list.FRANCE in options.countries:
-        from ...master import nap_importer
-
-        try:
-            # The fixed address of the French NAP, never a request's string.
-            catalogue = await nap_importer.fetch_datasets(nap_importer.DEFAULT_FR_NAP_URL)
-        except httpx.HTTPError as exc:
-            raise HTTPException(
-                502, f"French NAP catalogue fetch failed: {type(exc).__name__}"
-            ) from exc
+    catalogue = await _french_catalogue(options)
 
     existing = (s.config or {}).get("sources", {}).get("providers") or []
     result = nap_provider_list.generate(
@@ -3081,9 +3071,46 @@ async def generate_providers(
         return GenerateProvidersResponse(
             feeds=feeds, totals=result.totals(), added=[], warnings=[], preview=False
         )
+    new_config, country_warning = await _add_generated(db, s, chosen, options, actor, request)
+    return GenerateProvidersResponse(
+        feeds=feeds,
+        totals=result.totals(),
+        added=[p["id"] for p in chosen],
+        warnings=[country_warning] if country_warning else [],
+        preview=False,
+        config=new_config,
+    )
+
+
+async def _french_catalogue(options: nap_provider_list.Options) -> list[dict[str, Any]]:
+    """The French NAP's catalogue when France is asked for, else nothing; 502
+    when it cannot be fetched."""
+    if nap_provider_list.FRANCE not in options.countries:
+        return []
+    from ...master import nap_importer
+
+    try:
+        # The fixed address of the French NAP, never a request's string.
+        return await nap_importer.fetch_datasets(nap_importer.DEFAULT_FR_NAP_URL)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            502, f"French NAP catalogue fetch failed: {type(exc).__name__}"
+        ) from exc
+
+
+async def _add_generated(
+    db: DbSession,
+    s: SessionRow,
+    chosen: list[dict[str, Any]],
+    options: nap_provider_list.Options,
+    actor: CurrentUser,
+    request: Request,
+) -> tuple[dict[str, Any], str | None]:
+    """The chosen generated providers saved on the session, as the NAP import
+    saves its own: (the saved config, the country gate's warning)."""
     if actor.id is None:
         raise HTTPException(400, "Adding generated providers requires a JWT-authenticated actor")
-
+    existing = (s.config or {}).get("sources", {}).get("providers") or []
     new_config = dict(s.config or {})
     sources = dict(new_config.get("sources") or {})
     sources["providers"] = [*existing, *chosen]
@@ -3114,14 +3141,7 @@ async def generate_providers(
             "added_ids": added,
         },
     )
-    return GenerateProvidersResponse(
-        feeds=feeds,
-        totals=result.totals(),
-        added=added,
-        warnings=[country_warning] if country_warning else [],
-        preview=False,
-        config=new_config,
-    )
+    return new_config, country_warning
 
 
 # ──── per-provider refresh endpoint (v0.1.6) ────
