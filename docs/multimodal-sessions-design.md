@@ -121,11 +121,39 @@ Done:
   group in place of "Rail routes only"; `filter_to_cross_border(groups=…)` keeps the candidate
   routes by group. A provider saved with `rail_only` alone behaves as before.
 
+- `app/nap_provider_list.py` generates the list for countries and groups. For France it reads the
+  catalogue of transport.data.gouv.fr: one provider per main GTFS file, fetched through the `tdg`
+  resolver, with the modes, the service dates, the size and the licence the catalogue states. For
+  Switzerland it gives the one national GTFS. Every feed left out carries its reason (other modes,
+  expired, unavailable, regional aggregate, licence, already in the session). It is not wired to
+  the API yet: `python -m app.nap_provider_list --countries FR,CH --catalogue <file> --rows`.
+
+Measured on the French catalogue of 2026-12-24, France + Switzerland, every group:
+
+| | |
+|---|---|
+| Public-transport datasets in the catalogue | 507, of which 500 with a GTFS file |
+| Feeds kept | 495 (494 French, 1 Swiss) |
+| Feeds left out | 31 expired, 7 regional aggregates, 2 unavailable |
+| Trips in the French feeds kept (as the catalogue counts them) | 3.18 million |
+| Kept feeds whose dataset holds several main GTFS files | 109 |
+| With `rail` + `urban` only | 48 feeds |
+
+All 495 generated providers pass the session configuration check (`normalize_providers`).
+
 Left:
 
+- Wiring: an API route and a screen that show the generated list and add the ticked feeds to a
+  session.
+- The 109 feeds whose dataset holds several files. Some are separate networks, some are the same network twice
+  (a "complete" file beside one file per network, the current version beside the next one). The
+  list flags them; a person or a rule has to choose, or every such bus runs twice.
+- The licences. The list shows each feed's licence code and can be restricted to chosen codes; which
+  codes VIATOR may use is the owner's decision.
+- A check of each downloaded file before the build. The catalogue's dates and availability are
+  checked here; the file itself is not opened.
 - A mode filter for an ordinary (not derived) GTFS provider. A NeTEx feed cannot be filtered this
   way: its routes carry no `route_type`.
-- The generated provider list and the per-feed checks.
 
 ### Step 3 — a staged MOTIS build
 
