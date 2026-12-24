@@ -56,9 +56,8 @@ def validate_settings(config: dict[str, Any]) -> None:
         otp_start_period.validate_start_period(config["otp_serve_start_period"])
     # True or false only, so a stray string never turns max-memory builds on
     # (`ingestion.wants_max_memory` reads only a literal true).
-    if ingestion.BUILD_MAX_MEMORY in config and not isinstance(
-        config[ingestion.BUILD_MAX_MEMORY], bool
-    ):
-        raise ValueError(f"{ingestion.BUILD_MAX_MEMORY} must be true or false")
+    for flag in (ingestion.BUILD_MAX_MEMORY, ingestion.MOTIS_STAGED_BUILD):
+        if flag in config and not isinstance(config[flag], bool):
+            raise ValueError(f"{flag} must be true or false")
     if "osm_countries" in config:
         config["osm_countries"] = osm_geo.validate_countries(config["osm_countries"])

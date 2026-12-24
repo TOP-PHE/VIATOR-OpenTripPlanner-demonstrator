@@ -46,7 +46,8 @@ Checked on 2026-12-24 against MOTIS's `docs/setup.md`, `README.md`, `include/mot
 | Fact | Consequence |
 |---|---|
 | `motis import --filter <task>` runs only the named tasks: `osr`, `adr`, `tt`, `adr_extend`, `osr_footpath`, `matches`, `route_shapes`, `tiles`. | The build can be cut in stages (step 3). |
-| The pages do not say whether a second import skips the tasks already done. | To test before relying on "resume". |
+| The pages do not say whether a second import skips the tasks already done; the source of 2.11.2 does (`src/import.cc`): a task that ends writes `meta/<task>.json`, hashes of its inputs and settings, and a later import skips a task whose file still matches. | A task done in one container is not done again by the next (step 3). |
+| In one import MOTIS already runs its tasks one after the other, in one process (same file). | Cutting the import in stages does not by itself lower the most memory needed: the largest task sets it. It measures each task. |
 | README: loading one year of timetable does not take much more memory than one month. | Shortening `timetable.num_days` is a **weak** lever. Not a priority. |
 | `timetable.with_shapes` defaults to `true`; `timetable.railviz` defaults to `true` and "needs extra lookup structures". | Both can be switched off for a routing-only session (step 4). |
 | `osr_footpath`, `geocoding`, `reverse_geocoding`, `street_routing` are each optional and each triggers its own import task. | Each is a separate decision per session (step 4). |
@@ -177,6 +178,28 @@ each as its own `motis import --filter …` container, with a memory limit, the 
 (the existing "max memory" option), and its duration and peak memory recorded per stage. A failed
 stage is reported by name. Restarting from the failed stage depends on the test named in §2.
 
+**Status: built as an option, not yet run against MOTIS.**
+
+- `app/motis_build.py` runs the import once per task (`osr`, `tt`, `tbd`, `matches`,
+  `osr_footpath`, `adr`, `adr_extend`, `route_shapes`), then once with no filter, which does what
+  is left (nothing, unless MOTIS has a task this list lacks). A task the configuration does not
+  enable is passed over. The first container that fails ends the build.
+- A session asks for it with the tick box "Build in stages (MOTIS)" of the Sessions page (config
+  `motis_staged_build`). Without it the import is one container, as before: no existing session
+  changes.
+- The job log ends with one line per stage (time, most memory its container held, sampled from
+  `docker stats` every 5 s) and names the stage a failed build stopped in.
+- `run_build_motis` stays in `app/worker.py`: only the import step calls the new module. The
+  memory cap (`MOTIS_BUILD_MEM_LIMIT`) and max-memory mode apply to each stage's container.
+
+Not done:
+
+- Restarting from the failed stage. MOTIS would skip the finished tasks, but VIATOR deletes a
+  failed build's folder (they filled the disk on 2026-10-01). Keeping it is the owner's choice
+  between disk and time.
+- A run against a real MOTIS. The unit tests use a fake docker; the first staged build on the
+  server is the test.
+
 ### Step 4 — VIATOR writes the MOTIS configuration
 
 Instead of only removing `tiles:`, VIATOR sets, per session: `with_shapes`, `railviz`,
@@ -211,7 +234,8 @@ the memory of the running engine. Three outcomes:
 ## 6. Open points
 
 1. Memory of a France + Switzerland import: unknown until measured.
-2. Whether `motis import` skips finished tasks on a second run.
+2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
+   source of 2.11.2); a first staged build on the server will confirm it.
 3. What `motis config` enables by default.
 4. Licences: some city feeds are published for non-commercial use only. The check belongs in step 2.
 5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Unchanged by

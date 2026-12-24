@@ -473,6 +473,14 @@
               <span><strong>Always for this session</strong> — every rebuild, including the ones a
               refresh or an upload queues. Saved at once.</span>
             </label>
+            {# A MOTIS import one task per container (config `motis_staged_build`,
+               app/motis_build.py). Saved at once. #}
+            <label class="hint" style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+              <input type="checkbox" data-role="staged-build" data-sid="{{ s.id }}"{% if s.config and s.config.get('motis_staged_build') is sameas true %} checked{% endif %}>
+              <span><strong>Build in stages (MOTIS)</strong> — the import runs one task at a time, and
+              the job log says how long each took, how much memory it held and which one a failed
+              build stopped in. Same result; a little slower. Saved at once.</span>
+            </label>
             <div data-role="jobs" data-sid="{{ s.id }}" style="margin-top: 0.75rem">
               <em class="hint">Job list will load when this section is expanded.</em>
             </div>
@@ -3270,6 +3278,41 @@ async function saveMaxmemAlways(box) {
 document.querySelectorAll('input[data-role="maxmem-always"]').forEach(box => {
   syncMaxmemBoxes(box.dataset.sid);
   box.addEventListener('change', () => saveMaxmemAlways(box));
+});
+
+// ─── MOTIS import in stages ─────────────────────────────────────────
+// config.motis_staged_build, saved at once (PATCH of the session's config).
+async function saveStagedBuild(box) {
+  const sid = box.dataset.sid;
+  const on = box.checked;
+  const row = document.querySelector(`tr[data-sid="${sid}"]`);
+  const cfg = { ...JSON.parse(row?.dataset.config || '{}') };
+  if (on) cfg.motis_staged_build = true;
+  else delete cfg.motis_staged_build;
+  box.disabled = true;
+  try {
+    const r = await fetch(`/api/sessions/${sid}`, {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({config: cfg}),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.checked = !on;
+      showToast('error', (body.detail && body.detail.message) || body.detail || `Failed (${r.status})`);
+      return;
+    }
+    if (row) row.dataset.config = JSON.stringify(body.config);
+    forgetSessionList();
+    showToast('success', on
+      ? `The next MOTIS builds of ${sid} run in stages`
+      : `MOTIS builds of ${sid} run in one step again`);
+  } finally {
+    box.disabled = false;
+  }
+}
+
+document.querySelectorAll('input[data-role="staged-build"]').forEach(box => {
+  box.addEventListener('change', () => saveStagedBuild(box));
 });
 
 // ─── Promote ────────────────────────────────────────────────────────
