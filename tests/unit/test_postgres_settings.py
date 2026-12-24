@@ -11,6 +11,7 @@ revision runs against PostgreSQL in tests/integration/test_migrations.py.
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,7 @@ from app.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = ROOT / "docker" / "docker-compose.yml"
-REVISION = ROOT / "alembic" / "versions" / "20261224_1200_statement_stats_autovacuum.py"
+REVISION = ROOT / "alembic" / "versions" / "20261224_1200_stmt_stats_vacuum.py"
 
 
 def _services() -> dict[str, Any]:
@@ -152,7 +153,7 @@ def _revision() -> Any:
 def test_the_revision_follows_the_last_one() -> None:
     revision = _revision()
 
-    assert revision.revision == "20261224_1200_statement_stats_autovacuum"
+    assert revision.revision == "20261224_1200_stmt_stats_vacuum"
     assert revision.down_revision == "20261116_1200_hafas_places"
 
 
@@ -162,3 +163,16 @@ def test_the_revision_tunes_tables_that_exist() -> None:
     assert set(revision.CHURN_TABLES) <= set(Base.metadata.tables)
     assert revision.VACUUM_SCALE_FACTOR < 0.2  # PostgreSQL's default
     assert revision.ANALYZE_SCALE_FACTOR < 0.1
+
+
+def test_every_revision_id_fits_alembics_version_column() -> None:
+    """`alembic_version.version_num` is VARCHAR(32): a longer id makes every upgrade fail
+    when it writes the version, after the revision's own statements have run."""
+    ids = {}
+    for path in sorted((ROOT / "alembic" / "versions").glob("*.py")):
+        found = re.search(r'^revision: str = "([^"]+)"', path.read_text(encoding="utf-8"), re.M)
+        assert found is not None, path.name
+        ids[path.name] = found.group(1)
+
+    too_long = {name: rid for name, rid in ids.items() if len(rid) > 32}
+    assert not too_long

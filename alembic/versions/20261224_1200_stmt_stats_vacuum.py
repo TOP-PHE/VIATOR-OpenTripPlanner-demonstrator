@@ -14,7 +14,7 @@
 Nothing is copied. Re-runnable. The downgrade resets the four tables to the server's defaults and
 leaves the extension, as other extensions are left.
 
-Revision ID: 20261224_1200_statement_stats_autovacuum
+Revision ID: 20261224_1200_stmt_stats_vacuum
 Revises: 20261116_1200_hafas_places
 Create Date: 2026-12-24 12:00:00.000000
 """
@@ -25,7 +25,7 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "20261224_1200_statement_stats_autovacuum"
+revision: str = "20261224_1200_stmt_stats_vacuum"
 down_revision: str | Sequence[str] | None = "20261116_1200_hafas_places"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

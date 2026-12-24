@@ -781,9 +781,9 @@ def test_hafas_places_revision_up_down_up_and_its_checks(alembic_cfg: Config) ->
     assert set(inspect(engine).get_table_names()) >= _HAFAS_TABLES
 
 
-# ── 20261224_1200_statement_stats_autovacuum: what statements cost, VACUUM sooner ──
+# ── 20261224_1200_stmt_stats_vacuum: what statements cost, VACUUM sooner ──
 
-_STATEMENT_STATS = "20261224_1200_statement_stats_autovacuum"
+_STATEMENT_STATS = "20261224_1200_stmt_stats_vacuum"
 _CHURN_TABLES = (
     "journey_searches",
     "journey_search_executions",
