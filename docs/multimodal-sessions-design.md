@@ -1,0 +1,167 @@
+# Multimodal sessions — design proposal
+
+How VIATOR goes from a rail planner to a planner that carries **all public transport**
+(metro, tram, city and regional bus, boat, cable car) on a server whose memory is limited,
+accepting that builds and some answers take longer.
+
+**Status**: Proposal. Step 1 (one mode vocabulary, `app/modes.py`) is coded stand-alone:
+nothing in the application calls it yet. Steps 2 to 6 are not started.
+**First target**: a new MOTIS session holding France + Switzerland, all modes.
+**Audience**: platform admins, implementers.
+
+> Pairs with:
+> - [multi-country-runbook.md](multi-country-runbook.md) — memory budgets measured so far (OTP).
+> - [federated-planner-design.md](federated-planner-design.md) — stitching across sessions,
+>   reused in step 6.
+> - [nap-feed-resolvers.md](nap-feed-resolvers.md) — finding feeds through the NAP, reused in
+>   step 2.
+
+---
+
+## 1. Where the code stands
+
+| Topic | Today | Where |
+|---|---|---|
+| Build of a MOTIS session | One `motis config` then one `motis import` for every feed and the whole OSM file. No memory setting. Only the `tiles:` block is removed from the generated configuration. | `run_build_motis`, `app/worker.py` |
+| Serving | One container per session, always running. | `_MOTIS_SVC_TEMPLATE`, `app/sessions_orchestrator.py` |
+| Mode of a provider | A yes/no `rail_only`, and only for cross-border derived providers. | `app/ingestion.py`, `app/gtfs_cross_border_filter.py` |
+| Mode of a NAP dataset | `rail / urban / bus / bike`, guessed from the dataset title. | `app/master/nap_importer.py` |
+| Mode of a journey leg | Upper-case words (`RAIL`, `BUS`, `TRAM`, `SUBWAY`, `FERRY`…), mapped separately in each engine client. | `app/journey/*_client.py`, `app/network_coverage/external_verify.py` |
+| Journey query to MOTIS | Always `transitModes: ["TRANSIT"]`. | `app/journey/motis_client.py` |
+
+Two facts shape the design:
+
+- **MOTIS already carries multimodal data on the server.** The `eu19` session loads the complete
+  Swiss and German feeds, which contain buses and trams. OTP could not: its build and its serving
+  both ran out of memory on dense feeds (runbook §3).
+- **The new volume is French urban data.** France publishes several hundred city feeds. The Paris
+  region feed alone has a `stop_times.txt` of 1.25 GB.
+
+## 2. What is known about MOTIS and memory
+
+Checked on 2026-12-24 against MOTIS's `docs/setup.md`, `README.md`, `include/motis/config.h` and
+`exe/main.cc` (default branch).
+
+| Fact | Consequence |
+|---|---|
+| `motis import --filter <task>` runs only the named tasks: `osr`, `adr`, `tt`, `adr_extend`, `osr_footpath`, `matches`, `route_shapes`, `tiles`. | The build can be cut in stages (step 3). |
+| The pages do not say whether a second import skips the tasks already done. | To test before relying on "resume". |
+| README: loading one year of timetable does not take much more memory than one month. | Shortening `timetable.num_days` is a **weak** lever. Not a priority. |
+| `timetable.with_shapes` defaults to `true`; `timetable.railviz` defaults to `true` and "needs extra lookup structures". | Both can be switched off for a routing-only session (step 4). |
+| `osr_footpath`, `geocoding`, `reverse_geocoding`, `street_routing` are each optional and each triggers its own import task. | Each is a separate decision per session (step 4). |
+| No memory figure and no description of memory mapping in these pages. | The memory a France + Switzerland import needs is **not known**. It has to be measured (§5). |
+
+Not checked: what the `motis config` command switches on by default in the file it generates. Read
+one generated `config.yml` on the server before step 4.
+
+## 3. Principle
+
+Three places where time is traded for memory, in this order:
+
+1. **At build**: one stage at a time, the other engines stopped, under a memory limit.
+2. **At serving**: an engine runs only while it is used.
+3. **In the data**: when one engine can no longer hold everything, cut by **country**, never by
+   mode.
+
+The third rule is the important one. MOTIS connects a tram to a train only when both are in the
+same instance (stops of different feeds are linked by distance, inside one instance). Putting rail
+in one session and urban transport in another would lose every such connection. Borders are the
+opposite: few crossings, all of them railway stations, which is exactly where the federated planner
+already stitches two sessions.
+
+## 4. The six steps
+
+### Step 1 — one mode vocabulary (`app/modes.py`) — coded, stand-alone
+
+One module answers three questions that are answered in several places today:
+
+- which **mode** a GTFS `route_type` is (`mode_for_route_type`);
+- which canonical mode an engine's own word is (`normalize_leg_mode`: MOTIS `HIGHSPEED_RAIL`, OTP
+  `GONDOLA`, lower-case OJP words…);
+- which **group** a mode belongs to (`group_of`).
+
+Groups are what an operator ticks:
+
+| Group | Modes | GTFS `route_type` |
+|---|---|---|
+| `rail` | `RAIL` | 2, 100–117 |
+| `urban` | `SUBWAY`, `TRAM`, `CABLE_CAR`, `MONORAIL` | 0, 1, 5, 12, 400–499, 900–999 |
+| `bus` | `BUS`, `COACH`, `TROLLEYBUS` | 3, 11, 200–299, 700–899 |
+| `ferry` | `FERRY` | 4, 1000–1099, 1200–1299 |
+| `lift` | `AERIAL_LIFT`, `FUNICULAR` | 6, 7, 1300–1499 |
+| `air` | `AIRPLANE` | 1100–1199 |
+| `other` | `OTHER` | anything else |
+
+Notes:
+
+- The `rail` rule is exactly the rule of `_is_rail_route_type` today (2, or 100 to 117). A test
+  compares the two over every value.
+- A city bus and a regional bus cannot be told apart from `route_type`. "Urban transport" in the
+  everyday sense is therefore the two groups `urban` + `bus`.
+- `bike` stays a NAP catalogue word (shared bikes are not a timetable mode). It is not a group.
+- A feed's `rail_only` flag translates to groups: `true` → `rail`, `false` → all groups
+  (`groups_from_rail_only`).
+
+Not done in step 1: replacing the existing code. Each replacement is a small later change
+(`gtfs_cross_border_filter`, the engine clients, `external_verify`, the Search page filter).
+
+### Step 2 — providers by country × group, generated from the NAP
+
+- A provider's timetable gets `modes: [<group>…]`, replacing `rail_only` (which stays readable).
+- The filter that today keeps rail routes becomes a filter on groups, applied when a feed is staged.
+- The provider list of a session is **generated** from the NAP catalogue for a set of countries and
+  groups, then reviewed by the operator. Several hundred French feeds cannot be typed by hand.
+- Each feed is checked alone before the build (does it open, does it have service in the coming
+  weeks, what is its licence) so that one bad feed does not cost a whole build.
+
+### Step 3 — a staged MOTIS build
+
+`run_build_motis` moves out of `app/worker.py` into its own module and runs:
+
+`config` → `osr` → `tt` → `matches` → `osr_footpath` → `adr` / `adr_extend`
+
+each as its own `motis import --filter …` container, with a memory limit, the other engines stopped
+(the existing "max memory" option), and its duration and peak memory recorded per stage. A failed
+stage is reported by name. Restarting from the failed stage depends on the test named in §2.
+
+### Step 4 — VIATOR writes the MOTIS configuration
+
+Instead of only removing `tiles:`, VIATOR sets, per session: `with_shapes`, `railviz`,
+`osr_footpath`, `geocoding`, the timetable window, and the dataset list. The session form shows
+these as plain choices ("draw the exact route on the map: yes/no").
+
+### Step 5 — engines started on demand
+
+The orchestrator keeps a small number of engines running (one or two). A query for a stopped session
+starts it, waits until it answers, and the least recently used engine is stopped. Sessions then cost
+disk, not memory. The first query after a start is slow; this is accepted.
+
+### Step 6 — when one instance is not enough: cut by country
+
+Each piece is a complete multimodal session of one country or group of countries. The federated
+planner joins them at border stations. Today it queries OTP sessions and makes one junction; making
+it query MOTIS sessions is new work, to be designed when step 5 is in place.
+
+## 5. First target: France + Switzerland in one session
+
+Steps 1 to 4 are enough. Steps 5 and 6 are for what comes after.
+
+The first build is a **measurement**. Record, per stage: duration, peak memory, size on disk, and
+the memory of the running engine. Three outcomes:
+
+| Outcome | Next |
+|---|---|
+| Fits with the other sessions running | Nothing more to do for this target. |
+| Fits only alone on the server | Step 5. |
+| Does not fit alone | Drop shapes and `railviz` (step 4), crop the OSM file to the two countries, then step 6. |
+
+## 6. Open points
+
+1. Memory of a France + Switzerland import: unknown until measured.
+2. Whether `motis import` skips finished tasks on a second run.
+3. What `motis config` enables by default.
+4. Licences: some city feeds are published for non-commercial use only. The check belongs in step 2.
+5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Unchanged by
+   this design.
+6. The OSM extract must keep footpaths in cities; the `rail-focused` filter was built for OTP and is
+   not meant for this.
