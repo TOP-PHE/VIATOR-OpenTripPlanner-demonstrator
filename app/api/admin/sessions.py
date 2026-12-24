@@ -56,6 +56,8 @@ from ... import (
     feed_resolvers,
     inbox_sweep,
     ingestion,
+    modes,
+    nap_provider_list,
     nap_source_map,
     refresh_progress,
     serve_memory,
@@ -2917,6 +2919,209 @@ def _save_imported(
         metadata=metadata,
     )
     db.commit()
+
+
+# ──── provider list generated from the NAPs (app/nap_provider_list.py) ────
+
+
+class GenerateProvidersOptions(BaseModel):
+    countries: list[str]
+    groups: list[str]
+
+
+class GenerateProvidersBody(BaseModel):
+    """What to generate, and whether to save it.
+
+    `preview=True` (the default) only returns the list. With `preview=False`
+    the kept feeds are added to the session: all of them, or only those whose
+    provider id is in `provider_ids` (the rows the operator left ticked).
+    """
+
+    countries: list[str] = Field(min_length=1, max_length=20)
+    modes: list[str] | None = Field(
+        default=None,
+        max_length=20,
+        description="Mode groups of app/modes.py. None = every group.",
+    )
+    include_aggregates: bool = False
+    include_expired: bool = False
+    licences: list[str] | None = Field(
+        default=None,
+        max_length=20,
+        description="Licence codes accepted, in the catalogue's words. None = every licence.",
+    )
+    provider_ids: list[str] | None = Field(default=None, max_length=5000)
+    preview: bool = True
+
+
+class GeneratedFeed(BaseModel):
+    status: str
+    reason: str | None
+    reason_text: str | None
+    country: str
+    label: str
+    groups: list[str]
+    licence: str | None
+    first_day: str | None
+    last_day: str | None
+    trips: int | None
+    stops: int | None
+    aggregate: bool
+    shares_dataset: bool
+    provider_id: str | None
+
+
+class GenerateProvidersResponse(BaseModel):
+    feeds: list[GeneratedFeed]
+    totals: dict[str, Any]
+    added: list[str]
+    warnings: list[str]
+    preview: bool
+    # The saved config after an add, so the page can refresh its Configure
+    # form (a later "Save config" from a stale form would undo the add).
+    config: dict[str, Any] | None = None
+
+
+def _generated_feed(row: nap_provider_list.Row) -> GeneratedFeed:
+    return GeneratedFeed(
+        status=row.status,
+        reason=row.reason,
+        reason_text=nap_provider_list.REASON_TEXTS.get(row.reason or ""),
+        country=row.country,
+        label=row.label,
+        groups=list(row.groups),
+        licence=row.licence,
+        first_day=row.first_day,
+        last_day=row.last_day,
+        trips=row.trips,
+        stops=row.stops,
+        aggregate=row.aggregate,
+        shares_dataset=row.shares_dataset,
+        provider_id=row.provider["id"] if row.provider else None,
+    )
+
+
+@router.get("/{sid}/providers/generate")
+def generate_providers_options(
+    sid: str,
+    db: Annotated[DbSession, Depends(get_db)],
+    _: Annotated[CurrentUser, Depends(require_platform_admin)],
+) -> GenerateProvidersOptions:
+    """The countries a list can be generated for, and the mode groups."""
+    _session_or_404(db, sid)
+    return GenerateProvidersOptions(
+        countries=list(nap_provider_list.covered_countries()), groups=list(modes.ALL_GROUPS)
+    )
+
+
+@router.post(
+    "/{sid}/providers/generate",
+    summary="Provider list generated from the NAPs for countries and modes (preview or add)",
+    responses={
+        400: {"description": "A country or mode that cannot be generated, or an invalid result."},
+        404: {"description": "Session not found."},
+        502: {"description": "The French NAP catalogue could not be fetched."},
+    },
+)
+async def generate_providers(
+    sid: str,
+    body: GenerateProvidersBody,
+    request: Request,
+    db: Annotated[DbSession, Depends(get_db)],
+    actor: Annotated[CurrentUser, Depends(require_platform_admin)],
+) -> GenerateProvidersResponse:
+    """The provider list for countries and mode groups, read from the NAPs
+    (docs/multimodal-sessions-design.md, step 2).
+
+    Preview returns every feed with what the NAP says about it and, for a feed
+    left out, why. Adding saves the kept feeds (or the ticked ones) on the
+    session with the same validation, country gate, staleness mark and audit
+    entry as the NAP import. Nothing is downloaded: the operator refreshes
+    afterwards.
+    """
+    s = await db_step(_session_or_404, db, sid)
+    try:
+        options = nap_provider_list.check_options(
+            body.countries,
+            body.modes,
+            include_aggregates=body.include_aggregates,
+            include_expired=body.include_expired,
+            licences=None if body.licences is None else frozenset(body.licences),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    catalogue: list[dict[str, Any]] = []
+    if nap_provider_list.FRANCE in options.countries:
+        from ...master import nap_importer
+
+        try:
+            # The fixed address of the French NAP, never a request's string.
+            catalogue = await nap_importer.fetch_datasets(nap_importer.DEFAULT_FR_NAP_URL)
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                502, f"French NAP catalogue fetch failed: {type(exc).__name__}"
+            ) from exc
+
+    existing = (s.config or {}).get("sources", {}).get("providers") or []
+    result = nap_provider_list.generate(
+        options, french_catalogue=catalogue, existing_providers=existing
+    )
+    feeds = [_generated_feed(r) for r in result.rows]
+    if body.preview:
+        return GenerateProvidersResponse(
+            feeds=feeds, totals=result.totals(), added=[], warnings=[], preview=True
+        )
+
+    chosen = result.providers
+    if body.provider_ids is not None:
+        ticked = set(body.provider_ids)
+        chosen = [p for p in chosen if p["id"] in ticked]
+    if not chosen:
+        return GenerateProvidersResponse(
+            feeds=feeds, totals=result.totals(), added=[], warnings=[], preview=False
+        )
+    if actor.id is None:
+        raise HTTPException(400, "Adding generated providers requires a JWT-authenticated actor")
+
+    new_config = dict(s.config or {})
+    sources = dict(new_config.get("sources") or {})
+    sources["providers"] = [*existing, *chosen]
+    new_config["sources"] = sources
+    try:
+        providers_canon = ingestion.normalize_providers(new_config)
+    except ValueError as exc:
+        raise HTTPException(400, f"Generated providers failed validation: {exc}") from exc
+    country_warning = await _import_country_warning(db, s, providers_canon)
+    sources["providers"] = providers_canon
+    staleness.mark_sources_changed(new_config)
+    added = [p["id"] for p in chosen]
+    await db_step(
+        _save_imported,
+        db,
+        s,
+        new_config,
+        actor.id,
+        client_ip(request),
+        {
+            "generated": True,
+            "countries": list(options.countries),
+            "groups": list(options.groups),
+            "include_aggregates": options.include_aggregates,
+            "include_expired": options.include_expired,
+            "licences": None if options.licences is None else sorted(options.licences),
+            "added_count": len(added),
+            "added_ids": added,
+        },
+    )
+    return GenerateProvidersResponse(
+        feeds=feeds,
+        totals=result.totals(),
+        added=added,
+        warnings=[country_warning] if country_warning else [],
+        preview=False,
+        config=new_config,
+    )
 
 
 # ──── per-provider refresh endpoint (v0.1.6) ────

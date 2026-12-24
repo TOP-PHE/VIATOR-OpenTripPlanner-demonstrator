@@ -113,6 +113,35 @@
             </div>
           </section>
 
+          <!-- Provider list generated from the NAPs (app/nap_provider_list.py) -->
+          <section class="detail-section" data-role="gen-providers" data-sid="{{ s.id }}">
+            <h3>Generate providers from the NAPs</h3>
+            <p class="hint">
+              Builds the list of timetable feeds for the countries and modes you tick, from what the
+              national access points publish. Showing the list changes nothing. Adding the ticked
+              feeds only changes the configuration: nothing is downloaded until you click
+              <kbd>Refresh providers</kbd>.
+            </p>
+            <div class="gen-row">
+              <strong>Countries</strong>
+              <span data-role="gen-countries"><span class="hint">Loading…</span></span>
+            </div>
+            <div class="gen-row">
+              <strong>Modes</strong>
+              <span data-role="gen-modes"></span>
+            </div>
+            <div class="gen-row">
+              <label><input type="checkbox" data-role="gen-aggregates"> Include regional aggregates
+                <span class="hint">(they repeat the city feeds)</span></label>
+              <label><input type="checkbox" data-role="gen-expired"> Include feeds whose service has ended</label>
+            </div>
+            <div class="nap-sources-actions">
+              <button type="button" class="secondary" data-action="gen-preview" data-sid="{{ s.id }}">Show the list</button>
+              <span class="hint" data-role="gen-summary"></span>
+            </div>
+            <div data-role="gen-result"></div>
+          </section>
+
           <!-- Configure: edit config.sources URLs -->
           <section class="detail-section">
             <h3>Configure sources</h3>
@@ -618,6 +647,14 @@
   .feed-structure[data-level="warn"] { color: #8a5300; }
   .feed-structure[data-level="red"] { color: #cf222e; }
   /* Automated NAP sources */
+  .gen-row { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: center; margin: 0.35rem 0; }
+  .gen-row label { display: inline-flex; gap: 0.3rem; align-items: center; font-weight: normal; }
+  .gen-table-wrap { max-height: 26rem; overflow: auto; margin-top: 0.5rem; border: 1px solid var(--rail-steel, #ccd); }
+  .gen-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  .gen-table th, .gen-table td { padding: 0.2rem 0.45rem; text-align: left; border-bottom: 1px solid #e4e7ec; }
+  .gen-table th { position: sticky; top: 0; background: #f4f6f9; }
+  .gen-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .gen-flag { color: #a15c00; }
   .nap-sources-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
   .nap-country { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.35rem 0; }
   .nap-country > input { margin-top: 0.25rem; }
@@ -791,6 +828,7 @@ document.querySelectorAll('tr[data-sid]').forEach(row => {
       loadProviderStatuses(sid, cf);
       openRefreshProgress(sid);
       loadNapSourcesPlan(sid);
+      loadGenerateOptions(sid);
       // OSM scope: default to transit-focused for sessions that don't have
       // it set yet (legacy / pre-v0.1.5). Stored at the top level of config,
       // not under `sources`, because it's not a download URL.
@@ -2362,6 +2400,171 @@ document.addEventListener('click', e => {
   napSection(sid)?.querySelectorAll('.nap-country-pick:not(:disabled)').forEach(el => { el.checked = true; });
 });
 // ── end automated NAP sources ─────────────────────────────────────────
+
+// ── Provider list generated from the NAPs ─────────────────────────────
+// GET /providers/generate gives the countries and mode groups; POST with
+// preview shows every feed and why one is left out; POST without preview
+// adds the ticked feeds to the configuration. Nothing is downloaded.
+const _genLists = new Map();  // sid -> {request, feeds} of the list shown
+
+function genSection(sid) {
+  return document.querySelector(`section[data-role="gen-providers"][data-sid="${CSS.escape(sid)}"]`);
+}
+
+function genTickHTML(cls, value, text, checked) {
+  return `<label><input type="checkbox" class="${cls}" value="${escAttr(value)}" ${checked ? 'checked' : ''}> ${escHTML(text)}</label>`;
+}
+
+async function loadGenerateOptions(sid) {
+  const section = genSection(sid);
+  if (!section || section.dataset.loaded) return;
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/providers/generate`);
+    if (!r.ok) { section.hidden = true; return; }  // platform admins only
+    const options = await r.json();
+    section.querySelector('[data-role="gen-countries"]').innerHTML =
+      options.countries.map(c => genTickHTML('gen-country', c, c, false)).join(' ');
+    const words = new Map(MODE_GROUPS);
+    section.querySelector('[data-role="gen-modes"]').innerHTML =
+      options.groups.map(g => genTickHTML('gen-mode', g, words.get(g) || g, true)).join(' ');
+    section.dataset.loaded = '1';
+  } catch (err) {
+    console.warn('loading the generate options failed', err);
+  }
+}
+
+function genRequest(sid) {
+  const section = genSection(sid);
+  const ticked = cls => [...section.querySelectorAll(`.${cls}:checked`)].map(el => el.value);
+  return {
+    countries: ticked('gen-country'),
+    modes: ticked('gen-mode'),
+    include_aggregates: section.querySelector('[data-role="gen-aggregates"]').checked,
+    include_expired: section.querySelector('[data-role="gen-expired"]').checked,
+  };
+}
+
+function genNumber(n) {
+  return n === null || n === undefined ? '' : Number(n).toLocaleString('en');
+}
+
+function genFeedRowHTML(f) {
+  const kept = f.status === 'kept';
+  const tick = kept
+    ? `<input type="checkbox" class="gen-pick" value="${escAttr(f.provider_id)}" ${f.shares_dataset ? 'data-review="1"' : ''} checked>`
+    : '';
+  const note = kept
+    ? (f.shares_dataset ? '<span class="gen-flag" title="Its dataset holds several GTFS files: they may be separate networks or the same network twice.">⚠ several files in its dataset</span>' : '')
+    : escHTML(f.reason_text || f.reason || '');
+  return `<tr>
+    <td>${tick}</td>
+    <td>${escHTML(f.country)}</td>
+    <td>${escHTML(f.label)}</td>
+    <td>${escHTML((f.groups || []).join(', ') || '?')}</td>
+    <td>${escHTML(f.licence || 'not stated')}</td>
+    <td>${escHTML(f.last_day || '')}</td>
+    <td class="num">${genNumber(f.trips)}</td>
+    <td>${note}</td>
+  </tr>`;
+}
+
+function genTableHTML(feeds, lastHeader) {
+  return `<div class="gen-table-wrap"><table class="gen-table">
+    <thead><tr><th></th><th>Country</th><th>Feed</th><th>Modes</th><th>Licence</th>
+      <th>Service until</th><th>Trips</th><th>${lastHeader}</th></tr></thead>
+    <tbody>${feeds.map(genFeedRowHTML).join('')}</tbody></table></div>`;
+}
+
+function genSummaryText(totals) {
+  const reasons = Object.entries(totals.skipped_by_reason || {}).map(([k, v]) => `${v} ${k.replaceAll('_', ' ')}`).join(', ');
+  return `${genNumber(totals.feeds_kept)} feeds can be added (${genNumber(totals.trips_kept)} trips)` +
+    (totals.feeds_skipped ? `; ${genNumber(totals.feeds_skipped)} left out: ${reasons}` : '') +
+    (totals.kept_sharing_a_dataset ? `; ${genNumber(totals.kept_sharing_a_dataset)} to review (⚠)` : '');
+}
+
+function renderGeneratedList(sid, body) {
+  const section = genSection(sid);
+  const kept = body.feeds.filter(f => f.status === 'kept');
+  const skipped = body.feeds.filter(f => f.status !== 'kept');
+  section.querySelector('[data-role="gen-summary"]').textContent = genSummaryText(body.totals);
+  let html = '';
+  if (kept.length) {
+    html += genTableHTML(kept, 'Note') + `
+      <div class="nap-sources-actions">
+        <button type="button" class="secondary" data-action="gen-untick-review" data-sid="${escAttr(sid)}">Untick the feeds to review</button>
+        <button type="button" data-action="gen-add" data-sid="${escAttr(sid)}">Add the ticked feeds</button>
+      </div>`;
+  } else {
+    html += '<p class="hint">No feed to add for this choice.</p>';
+  }
+  if (skipped.length) {
+    html += `<details style="margin-top:.5rem"><summary>${skipped.length} feeds left out, and why</summary>${genTableHTML(skipped, 'Why')}</details>`;
+  }
+  section.querySelector('[data-role="gen-result"]').innerHTML = html;
+}
+
+async function genCall(sid, request) {
+  const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}/providers/generate`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(request),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) { showToast('error', napErrorText(body, r.status)); return null; }
+  return body;
+}
+
+async function previewGeneratedList(sid, btn) {
+  const request = genRequest(sid);
+  if (!request.countries.length) { showToast('error', 'Tick at least one country.'); return; }
+  if (!request.modes.length) { showToast('error', 'Tick at least one mode.'); return; }
+  btn.disabled = true;
+  try {
+    const body = await genCall(sid, {...request, preview: true});
+    if (!body) return;
+    _genLists.set(sid, request);
+    renderGeneratedList(sid, body);
+  } catch (err) {
+    showToast('error', String(err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function addGeneratedFeeds(sid, btn) {
+  const section = genSection(sid);
+  const request = _genLists.get(sid);
+  const ids = [...section.querySelectorAll('.gen-pick:checked')].map(el => el.value);
+  if (!request || !ids.length) { showToast('error', 'Tick at least one feed.'); return; }
+  if (!confirm(`Add ${ids.length} provider(s) to this session?\n\nOnly the configuration changes. Nothing is downloaded until you click Refresh providers.`)) return;
+  btn.disabled = true;
+  try {
+    const body = await genCall(sid, {...request, preview: false, provider_ids: ids});
+    if (!body) return;
+    if (body.config) {
+      forgetSessionList();
+      napSyncSessionRow(sid, body.config);
+    }
+    renderGeneratedList(sid, body);
+    const warnings = (body.warnings || []).join(' ');
+    showToast(body.added.length ? 'success' : 'error',
+      `Added ${body.added.length} provider(s).${warnings ? ' ' + warnings : ''} Next: Refresh providers.`);
+  } catch (err) {
+    showToast('error', String(err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.addEventListener('click', e => {
+  const btn = e.target.closest('button[data-action="gen-preview"], button[data-action="gen-add"], button[data-action="gen-untick-review"]');
+  if (!btn) return;
+  const sid = btn.dataset.sid;
+  if (btn.dataset.action === 'gen-preview') { previewGeneratedList(sid, btn); return; }
+  if (btn.dataset.action === 'gen-add') { addGeneratedFeeds(sid, btn); return; }
+  genSection(sid)?.querySelectorAll('.gen-pick[data-review]').forEach(el => { el.checked = false; });
+});
+// ── end generated provider list ───────────────────────────────────────
 
 async function loadProviderStatuses(sid, formEl) {
   if (!sid || !formEl) return;

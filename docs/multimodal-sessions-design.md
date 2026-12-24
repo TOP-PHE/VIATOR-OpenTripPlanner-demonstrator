@@ -125,8 +125,14 @@ Done:
   catalogue of transport.data.gouv.fr: one provider per main GTFS file, fetched through the `tdg`
   resolver, with the modes, the service dates, the size and the licence the catalogue states. For
   Switzerland it gives the one national GTFS. Every feed left out carries its reason (other modes,
-  expired, unavailable, regional aggregate, licence, already in the session). It is not wired to
-  the API yet: `python -m app.nap_provider_list --countries FR,CH --catalogue <file> --rows`.
+  expired, unavailable, regional aggregate, licence, already in the session). From a shell:
+  `python -m app.nap_provider_list --countries FR,CH --catalogue <file> --rows`.
+
+- The list is on the Sessions page, panel "Generate providers from the NAPs" of a session: tick
+  countries and modes, "Show the list" (`POST /api/sessions/{sid}/providers/generate`, preview),
+  untick what is not wanted, "Add the ticked feeds" (same route, `preview: false` and the ticked
+  provider ids). Adding validates, marks the sources as changed and writes an audit entry as the
+  NAP import does; nothing is downloaded before "Refresh providers". Platform administrators only.
 
 Measured on the French catalogue of 2026-12-24, France + Switzerland, every group:
 
@@ -143,8 +149,14 @@ All 495 generated providers pass the session configuration check (`normalize_pro
 
 Left:
 
-- Wiring: an API route and a screen that show the generated list and add the ticked feeds to a
-  session.
+- Regional aggregates, the owner's rule of 2026-12-24: the single-network files are the source, and
+  an aggregate gives only the networks no other feed carries, so that no timetable published only
+  in an aggregate is lost. Today the aggregates are left out whole (or added whole with the tick
+  box). The catalogue lists the networks of each file (`metadata.networks`); compared by name, 60
+  of the 244 networks of the 7 aggregates are in no single-network file. That count is too high:
+  the same network is often named differently in its own file and in the aggregate, so the
+  comparison needs more than the name (the agencies inside the files, or the area covered). The
+  rule also needs a filter by network when an aggregate is loaded, which does not exist yet.
 - The 109 feeds whose dataset holds several files. Some are separate networks, some are the same network twice
   (a "complete" file beside one file per network, the current version beside the next one). The
   list flags them; a person or a rule has to choose, or every such bus runs twice.
