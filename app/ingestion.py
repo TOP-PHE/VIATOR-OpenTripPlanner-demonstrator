@@ -31,6 +31,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session as DbSession
 
+from . import modes
 from .feed_resolvers import validate_resolver
 from .models import RebuildJob
 from .models import Session as SessionRow
@@ -351,12 +352,39 @@ def _validate_cross_border_filter(tt: dict[str, Any], index: int) -> dict[str, A
             )
         out["home_country"] = home
 
-    # rail_only defaults True (rail-only cross-border subset); accept explicit bool.
+    out["modes"] = list(_derived_mode_groups(tt, index))
+    # `rail_only` is kept beside `modes` for anything still reading the older
+    # yes/no flag: true only when rail is the one group chosen.
+    out["rail_only"] = out["modes"] == [modes.GROUP_RAIL]
+    return out
+
+
+def _derived_mode_groups(tt: dict[str, Any], index: int) -> tuple[str, ...]:
+    """The mode groups a derived provider keeps (docs/multimodal-sessions-design.md, step 2).
+
+    `modes` (a list of `app.modes` groups) wins when given. Without it the older
+    yes/no `rail_only` is read: true, the default, means rail alone; false means
+    every group.
+    """
+    if tt.get("modes") is not None:
+        try:
+            return modes.validate_groups(tt["modes"])
+        except ValueError as exc:
+            raise ValueError(f"providers[{index}].timetable.{exc}") from None
     rail_only = tt.get("rail_only", True)
     if not isinstance(rail_only, bool):
         raise ValueError(f"providers[{index}].timetable.rail_only must be true or false")
-    out["rail_only"] = rail_only
-    return out
+    return modes.groups_from_rail_only(rail_only)
+
+
+def derived_mode_groups(tt: dict[str, Any]) -> tuple[str, ...]:
+    """The groups of a stored derived timetable block, for the code that runs
+    the filter. A block saved before `modes` existed holds only `rail_only`; a
+    stored value that no longer validates falls back to rail alone, the default."""
+    try:
+        return _derived_mode_groups(tt, 0)
+    except ValueError:
+        return modes.groups_from_rail_only(True)
 
 
 # A timetable's `default_mode`: "rail" (the feed is rail when the file names

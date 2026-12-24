@@ -607,6 +607,54 @@ class TestRailOnlyPreFilter:
         assert stats.routes_rail == 3  # every route treated as a candidate
 
 
+class TestModeGroups:
+    """`groups` (app.modes) chooses the candidate routes; `rail_only` is the older form."""
+
+    def _kept(self, tmp_path, **kwargs):
+        src = tmp_path / "sbb.zip"
+        out = tmp_path / "xb.zip"
+        _build_multimodal_gtfs(src)
+        stats = filter_to_cross_border(src, out, **kwargs)
+        return _read_ids(out, "routes.txt", "route_id"), stats
+
+    def test_rail_group_is_the_default(self, tmp_path):
+        default, default_stats = self._kept(tmp_path)
+        rail, rail_stats = self._kept(tmp_path, groups=["rail"])
+        assert rail == default == {"R_RAIL_XB"}
+        assert rail_stats.routes_rail == default_stats.routes_rail == 2
+        assert rail_stats.groups == ("rail",)
+        assert "rail routes" in rail_stats.summary_line()
+
+    def test_ferry_group_keeps_only_the_ferry(self, tmp_path):
+        kept, stats = self._kept(tmp_path, groups=["ferry"])
+        assert kept == {"R_FERRY_XB"}
+        assert stats.routes_rail == 1
+        assert "1/1 ferry routes" in stats.summary_line()
+
+    def test_two_groups(self, tmp_path):
+        kept, stats = self._kept(tmp_path, groups=["ferry", "rail"])
+        assert kept == {"R_RAIL_XB", "R_FERRY_XB"}
+        assert stats.groups == ("rail", "ferry")
+        assert "rail+ferry routes" in stats.summary_line()
+
+    def test_every_group_is_rail_only_false(self, tmp_path):
+        from app import modes
+
+        every, every_stats = self._kept(tmp_path, groups=modes.ALL_GROUPS)
+        legacy, legacy_stats = self._kept(tmp_path, rail_only=False)
+        assert every == legacy
+        assert every_stats.routes_rail == legacy_stats.routes_rail == 3
+        assert every_stats.summary_line() == legacy_stats.summary_line()
+
+    def test_groups_win_over_rail_only(self, tmp_path):
+        kept, _ = self._kept(tmp_path, rail_only=False, groups=["rail"])
+        assert kept == {"R_RAIL_XB"}
+
+    def test_unknown_group_refused(self, tmp_path):
+        with pytest.raises(ValueError, match="modes"):
+            self._kept(tmp_path, groups=["metro"])
+
+
 class TestCountryWhitelist:
     def test_internal_code_not_treated_as_country(self, tmp_path):
         src = tmp_path / "sbb.zip"

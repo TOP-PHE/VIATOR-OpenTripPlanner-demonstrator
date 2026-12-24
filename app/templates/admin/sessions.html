@@ -953,7 +953,7 @@ const TIMETABLE_DECLARED_KIND = {gtfs: 'GTFS', netex_nordic: 'NeTEx-Nordic', net
 // Timetable content-source rows (URL / Upload / Cross-border-filter). Extracted
 // from providerCardHTML so each function's cognitive complexity stays under the
 // limit — these three rows carry most of the per-source ternaries.
-function timetableSourceRowsHTML(tt, ttSource, df, railOnly) {
+function timetableSourceRowsHTML(tt, ttSource, df, modeGroups) {
   return `
           <div class="prov-tt-url-row" ${ttSource === 'url' ? '' : 'hidden'} style="margin-top: 0.4rem">
             <label>URL <code>(.zip)</code></label>
@@ -1007,9 +1007,15 @@ function timetableSourceRowsHTML(tt, ttSource, df, railOnly) {
                        placeholder="ES" maxlength="2" pattern="^[A-Z]{2}$">
               </div>
             </div>
-            <label style="display:inline-flex;align-items:center;gap:.4rem;margin-top:.45rem">
-              <input class="prov-derived-rail-only" type="checkbox" ${railOnly ? 'checked' : ''}> Rail routes only
-            </label>
+            <div style="margin-top:.45rem">
+              <label>Modes to keep <span class="hint">(routes of the other modes are left out)</span></label>
+              <div class="prov-derived-modes" style="display:flex;flex-wrap:wrap;gap:.3rem .9rem">
+                ${MODE_GROUPS.map(([g, text]) => `
+                <label style="display:inline-flex;align-items:center;gap:.3rem;font-weight:normal">
+                  <input class="prov-derived-mode" type="checkbox" value="${g}" ${modeGroups.includes(g) ? 'checked' : ''}> ${escHTML(text)}
+                </label>`).join('')}
+              </div>
+            </div>
             <p class="hint" style="margin: 0.25rem 0 0">
               Derives this feed by running the cross-border filter on the linked national feed —
               one source of truth, no drift. Refresh this provider to (re)build it. Refreshing the
@@ -1207,9 +1213,9 @@ function providerCardHTML(p, opts) {
   // "url", its absence means "upload".
   const ttSource = tt.source || (tt.url ? 'url' : 'upload');
   // §12 — derived (cross_border_filter) provider: a link to a national feed
-  // + filter params. rail_only defaults true.
+  // + filter params. The modes kept default to rail alone.
   const df = tt.derived_from || {};
-  const railOnly = tt.rail_only !== false;
+  const modeGroups = derivedModeGroups(tt);
   const summaryLabel = (p.label || p.id || '(unnamed)') +
     (p.country_iso ? ` — ${p.country_iso}` : '');
   const openAttr = (opts && opts.openByDefault) ? ' open' : '';
@@ -1277,7 +1283,7 @@ function providerCardHTML(p, opts) {
               </select>
             </div>
           </div>
-          ${timetableSourceRowsHTML(tt, ttSource, df, railOnly)}
+          ${timetableSourceRowsHTML(tt, ttSource, df, modeGroups)}
           ${timetableCredentialRowHTML(p.timetable_credential_id, ttSource)}
           ${timetableDefaultRailHTML(tt, ttSource)}
           <p class="hint" style="margin: 0.25rem 0 0">
@@ -1358,6 +1364,26 @@ function collectProviderUrlFields(card, id, provider) {
   return true;
 }
 
+// The mode groups of app/modes.py (GROUP_MODES), in its order, with the words
+// the operator reads. A city bus and a regional bus are one group: GTFS does
+// not tell them apart.
+const MODE_GROUPS = [
+  ['rail', 'Rail'],
+  ['urban', 'Metro and tram'],
+  ['bus', 'Bus and coach'],
+  ['ferry', 'Boat'],
+  ['lift', 'Cable car and funicular'],
+  ['air', 'Air'],
+  ['other', 'Other'],
+];
+
+// The groups a derived provider keeps: its `modes`, else what the older yes/no
+// `rail_only` meant (rail alone unless it is false, then every group).
+function derivedModeGroups(tt) {
+  if (Array.isArray(tt.modes) && tt.modes.length) return tt.modes;
+  return tt.rail_only === false ? MODE_GROUPS.map(([g]) => g) : ['rail'];
+}
+
 // §12 — read the cross_border_filter (derived) fields into `timetable`.
 // Kept separate (like collectProviderUrlFields) so readProviderCard's
 // cognitive complexity stays low. Returns false (after a toast) on the
@@ -1366,7 +1392,8 @@ function collectDerivedFields(card, id, timetable) {
   const dSession = (card.querySelector('.prov-derived-session')?.value || '').trim();
   const dProvider = (card.querySelector('.prov-derived-provider')?.value || '').trim();
   const dHome = (card.querySelector('.prov-derived-home')?.value || '').trim().toUpperCase();
-  const railOnlyEl = card.querySelector('.prov-derived-rail-only');
+  const dModes = [...card.querySelectorAll('.prov-derived-mode')]
+    .filter(el => el.checked).map(el => el.value);
   if (!dSession || !dProvider) {
     showToast('error', `${id}: cross-border filter needs a source session and provider`);
     return false;
@@ -1381,7 +1408,11 @@ function collectDerivedFields(card, id, timetable) {
   }
   timetable.derived_from = {session_id: dSession, provider_id: dProvider};
   if (dHome) timetable.home_country = dHome;
-  timetable.rail_only = railOnlyEl ? railOnlyEl.checked : true;
+  if (!dModes.length) {
+    showToast('error', `${id}: tick at least one mode to keep`);
+    return false;
+  }
+  timetable.modes = dModes;
   return true;
 }
 

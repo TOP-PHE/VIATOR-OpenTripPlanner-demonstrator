@@ -990,8 +990,11 @@ Three refinements matter:
   country and produced **322 bogus cross-border routes**. Unrecognised prefixes now resolve to
   "unknown" and don't contribute to the 2+ test. (Historic bug also fixed here: 73 is Greece;
   Denmark is 86.)
-- **`rail_only` (default `True`).** Keeps `route_type` 2 or 100–117 only. Without it, Lake Geneva
-  boats, border buses, trams and funiculars in SBB's multimodal feed masquerade as cross-border rail.
+- **`modes` (default `["rail"]`).** The mode groups of `app/modes.py` whose routes are candidates
+  (`rail`, `urban`, `bus`, `ferry`, `lift`, `air`, `other`). `rail` keeps `route_type` 2 or 100–117
+  only. Without it, Lake Geneva boats, border buses, trams and funiculars in SBB's multimodal feed
+  masquerade as cross-border rail. The older yes/no `rail_only` is still read when `modes` is absent
+  (`true` = rail alone, `false` = every group) and is still written beside `modes`.
 - **`home_country` origin-ownership.** When federating several national feeds, the same physical
   train appears in both. Setting `home_country` keeps only trips whose *lowest `stop_sequence`* stop
   is in that country. Run SNCF with `"FR"` and SBB with `"CH"`: Paris→Genève comes from one feed,
@@ -1075,7 +1078,8 @@ Provider entry (`sessions.config.sources.providers[]`, after `normalize_provider
 | `timetable.format` | `gtfs` \| `netex_nordic` \| `netex_epip` | NeTEx-FR deliberately excluded |
 | `timetable.source` | `url` \| `upload` \| `cross_border_filter` | inferred for legacy configs: URL present ⇒ `url` |
 | `timetable.derived_from` | `{session_id, provider_id}` | cross-border providers only |
-| `timetable.home_country` / `rail_only` | ISO-2 / bool (default `true`) | cross-border providers only |
+| `timetable.home_country` | ISO-2 | cross-border providers only |
+| `timetable.modes` | list of mode groups (default `["rail"]`) | cross-border providers only; `rail_only` (bool) is the older form, read when `modes` is absent |
 | `gtfs_rt` | `{alerts_url?, trip_updates_url?, vehicle_positions_url?}` | one shared `gtfs_rt_credential_id` |
 | `mct_url`, `stations_csv_url` | str\|None | each with an optional `*_credential_id` UUID |
 
@@ -1090,7 +1094,8 @@ Provider entry (`sessions.config.sources.providers[]`, after `normalize_provider
 | `source` | `uploaded` or `refreshed` |
 
 `CrossBorderStats`: `routes_total / routes_rail / routes_kept`, `trips_*`, `stop_times_*`, `stops_*`,
-`country_combos` (`{"CH+IT": 12, …}`, labelled by ISO name so it sorts alphabetically), `home_country`.
+`country_combos` (`{"CH+IT": 12, …}`, labelled by ISO name so it sorts alphabetically), `home_country`,
+`groups` (the candidate mode groups; `routes_rail` counts the candidate routes, whatever their mode).
 
 **The stop extract for the station module (MSMM 22.2, VIATOR pull request 4 of the referential).**
 The station module builds its VIATOR station referential from the stops of the timetables VIATOR
@@ -1279,8 +1284,8 @@ and expat's own "out of memory" is a `memory_limit`, no longer a `bad_archive`.
 - **A 2-digit prefix that isn't in `UIC_COUNTRY_NAMES` is "unknown", not a country.** Adding a bogus
   key to that dict resurrects the 322-false-positive class of bug. The coordinate fallback must not
   be widened to override it.
-- **`rail_only=False` on a multimodal national feed will pull in boats, buses and funiculars.** Only
-  use it on feeds you already know are rail-only.
+- **Every mode group (`rail_only=False`) on a multimodal national feed will pull in boats, buses and
+  funiculars.** Only use it on feeds you already know are rail-only, or name the groups you want.
 - **`home_country` can empty a route entirely** — a route survives only if at least one of its trips
   did. When federating, exactly one feed should own each direction; two feeds with the same
   `home_country` still duplicate.
