@@ -3386,11 +3386,7 @@ async def _refresh_one_derived(
 # ───────────────────────── per-provider status (v0.1.19) ─────────────────────
 
 
-@router.get(
-    "/{sid}/providers/status",
-    response_model=dict[str, ProviderStatus],
-    responses={404: {"description": "Session not found."}},
-)
+@router.get("/{sid}/providers/status", responses={404: {"description": "Session not found."}})
 def get_providers_status(
     sid: str,
     db: Annotated[DbSession, Depends(get_db)],
