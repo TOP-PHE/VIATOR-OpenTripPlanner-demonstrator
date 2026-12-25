@@ -33,7 +33,10 @@ def _function(text: str, name: str) -> str:
 
 def test_the_strip_shows_the_refusal_reason_escaped(template_text: str) -> None:
     status = _function(template_text, "_execStatusText")
-    assert "e.reason === 'outside_timetable' && e.detail ? e.detail : e.status" in status
+    # The two reasons the server gives a fixed sentence for: the date is outside the
+    # timetable (#338), and an engine started on demand gave no answer.
+    assert "e.reason === 'outside_timetable' || e.reason === 'engine_not_ready'" in status
+    assert "told && e.detail ? e.detail : e.status" in status
 
     render = _function(template_text, "render")
     strip = re.search(r"const exec = payload\.executions\.map\(e =>\n(.*?)\n  \)", render, re.S)

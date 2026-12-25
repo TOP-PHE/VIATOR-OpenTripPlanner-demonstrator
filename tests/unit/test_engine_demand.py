@@ -52,8 +52,10 @@ def test_the_state_folder_is_made_when_missing(tmp_path: Path):
 
 @pytest.mark.parametrize("bad", ["", "../escape", "a/b", "a\\b", ".hidden", "x" * 65, "a b"])
 def test_an_id_that_is_not_a_plain_name_writes_nothing(tmp_path: Path, bad: str):
-    assert engine_demand.mark_used(bad, tmp_path, now=1.0) is False
-    assert list(tmp_path.rglob("*")) == []
+    folder = tmp_path / "state"
+    assert engine_demand.mark_used(bad, folder, now=1.0) is False
+    assert not folder.exists()
+    assert engine_demand.last_used(folder) == {}
 
 
 def test_no_folder_reads_as_no_use(tmp_path: Path):
