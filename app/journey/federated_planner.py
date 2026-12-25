@@ -56,6 +56,12 @@ MAX_RESULTS = 5
 # A change is "worth" this much ride time when ranking: a clean 1-change journey
 # should beat a 3-change slog that merely arrives a few minutes earlier.
 TRANSFER_PENALTY_SECONDS = 1200  # 20 min
+# Two junctions (origin session -> a session in between -> destination session),
+# tried only when the two end sessions share no station. Each junction keeps its
+# best hubs and each leg its first answer, so one route costs at most
+# MAX_VIA_HUBS * (1 + 2 * MAX_VIA_HUBS) engine calls: 10 with these values.
+MAX_VIA_HUBS = 2
+MAX_VIA_ROUTES = 3
 
 
 # ───────────────────────────── pure helpers ────────────────────────────────
@@ -463,6 +469,50 @@ def _candidate_hubs(
     return hubs
 
 
+@dataclass(frozen=True)
+class _ViaRoute:
+    """A way through a third session: the two end sessions share no station,
+    but each shares some with `middle`."""
+
+    origin: SessionRow
+    middle: SessionRow
+    dest: SessionRow
+    first_hubs: frozenset[str]
+    second_hubs: frozenset[str]
+
+
+def _routes_between(
+    so: SessionRow, sd: SessionRow, sessions: list[SessionRow], served: dict[str, set[str]]
+) -> list[_ViaRoute]:
+    """The sessions that share stations with both `so` and `sd`."""
+    routes: list[_ViaRoute] = []
+    for middle in sessions:
+        if middle.id in (so.id, sd.id):
+            continue
+        first = connection_hubs(served[so.id], served[middle.id])
+        second = connection_hubs(served[middle.id], served[sd.id])
+        if first and second:
+            routes.append(_ViaRoute(so, middle, sd, frozenset(first), frozenset(second)))
+    return routes
+
+
+def _via_routes(
+    origin_sessions: list[SessionRow],
+    dest_sessions: list[SessionRow],
+    sessions: list[SessionRow],
+    served: dict[str, set[str]],
+) -> list[_ViaRoute]:
+    """The two-junction routes, in the sessions' order: for each pair of end
+    sessions with no station in common, each other session that shares stations
+    with both. A pair that does share a station is the single junction's."""
+    routes: list[_ViaRoute] = []
+    for so in origin_sessions:
+        for sd in dest_sessions:
+            if so.id != sd.id and not connection_hubs(served[so.id], served[sd.id]):
+                routes.extend(_routes_between(so, sd, sessions, served))
+    return routes
+
+
 def _resolve_coords(db: DbSession, wanted_uics: set[str]) -> dict[str, tuple[float, float]]:
     """`(lat, lon)` for each requested UIC, from MasterStation.
 
@@ -582,6 +632,63 @@ async def _stitch_pair(
     return out
 
 
+async def _finish_via(
+    ctx: _LegContext,
+    route: _ViaRoute,
+    leg1: CanonicalJourney,
+    hubs: tuple[str, str],
+    dest_uic: str,
+    mct_seconds: int,
+) -> CanonicalJourney | None:
+    """The two last legs of a stitch through a third session, after `leg1`
+    has reached the first hub; None when one of them has no answer."""
+    first, second = hubs
+    if leg1.arrival is None:
+        return None
+    after_first = earliest_next_departure(leg1.arrival.timetabled, mct_seconds)
+    leg2 = await _fetch_leg(ctx, route.middle, first, second, after_first)
+    if not leg2 or leg2[0].arrival is None:
+        return None
+    after_second = earliest_next_departure(leg2[0].arrival.timetabled, mct_seconds)
+    leg3 = await _fetch_leg(ctx, route.dest, second, dest_uic, after_second)
+    if not leg3:
+        return None
+    return assemble_stitch(
+        [leg1, leg2[0], leg3[0]],
+        via_hubs=[first, second],
+        session_ids=[route.origin.id, route.middle.id, route.dest.id],
+    )
+
+
+async def _stitch_via(
+    ctx: _LegContext,
+    route: _ViaRoute,
+    *,
+    origin_uic: str,
+    dest_uic: str,
+    when: datetime,
+    mct_seconds: int,
+) -> list[CanonicalJourney]:
+    """Stitches through a third session: origin -> first hub (origin session),
+    first hub -> second hub (the session in between), second hub -> destination
+    (destination session), each leg leaving after the one before has arrived
+    and the connection time has passed. The first answer of each leg is taken."""
+    first_hubs = rank_hubs(set(route.first_hubs), ctx.coords, origin_uic, dest_uic)[:MAX_VIA_HUBS]
+    second_hubs = rank_hubs(set(route.second_hubs), ctx.coords, origin_uic, dest_uic)[:MAX_VIA_HUBS]
+    out: list[CanonicalJourney] = []
+    for first in first_hubs:
+        leg1 = await _fetch_leg(ctx, route.origin, origin_uic, first, when)
+        if not leg1:
+            continue
+        for second in second_hubs:
+            if second == first:
+                continue
+            stitch = await _finish_via(ctx, route, leg1[0], (first, second), dest_uic, mct_seconds)
+            if stitch is not None:
+                out.append(stitch)
+    return out
+
+
 async def _collect_stitches(
     ctx: _LegContext,
     origin_sessions: list[SessionRow],
@@ -671,9 +778,12 @@ async def plan_federated(
         return []
 
     candidate_hubs = _candidate_hubs(origin_sessions, dest_sessions, served)
-    if not candidate_hubs:
+    via_routes = _via_routes(origin_sessions, dest_sessions, sessions, served)[:MAX_VIA_ROUTES]
+    if not candidate_hubs and not via_routes:
         _record_outcome("no_shared_hub")
         return []
+    for route in via_routes:
+        candidate_hubs = candidate_hubs | route.first_hubs | route.second_hubs
 
     coords = await db_step(_resolve_coords, db, {origin_uic, dest_uic} | candidate_hubs)
     from_request = _fill_endpoint_positions(
@@ -699,4 +809,18 @@ async def plan_federated(
         when=when,
         mct_seconds=mct_seconds,
     )
+    # Two junctions only when one gave nothing: a route through a third session
+    # exists only for end sessions that share no station.
+    if not stitches:
+        for route in via_routes:
+            stitches.extend(
+                await _stitch_via(
+                    ctx,
+                    route,
+                    origin_uic=origin_uic,
+                    dest_uic=dest_uic,
+                    when=when,
+                    mct_seconds=mct_seconds,
+                )
+            )
     return dedup_and_rank(stitches, existing_fingerprints=existing_fingerprints)

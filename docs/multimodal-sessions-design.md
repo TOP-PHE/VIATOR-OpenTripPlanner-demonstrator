@@ -289,7 +289,8 @@ Each piece is a complete multimodal session of one country or group of countries
 planner joins them at border stations. Today it queries OTP sessions and makes one junction; making
 it query MOTIS sessions is new work, to be designed when step 5 is in place.
 
-**Status: first half built; the cut itself waits for the measurement.**
+**Status: built, not yet run between real sessions. Which countries go together is an operator's
+choice, made with the measurement of the first build.**
 
 What the federated planner (`app/journey/federated_planner.py`) needed to join two multimodal MOTIS
 sessions, read in the code:
@@ -304,11 +305,19 @@ sessions, read in the code:
   the feeds place now takes the position its feed states; a position `master_stations` or the
   request gives is never replaced.
 
-Not built, and waiting for the first France + Switzerland build to say what size a piece can be:
+- **Two junctions.** When the session of the origin and the session of the destination share no
+  station, the planner goes through a third session that shares stations with both (France →
+  Switzerland → Italy). Tried only when one junction gave nothing. Each junction keeps its 2 best
+  stations and each leg its first answer: at most 10 engine calls a route, 3 routes a search.
 
-- the cut into pieces (which countries together);
-- more than one junction (France → Switzerland → Italy needs two);
-- a per-station connection time: the junction still uses a flat 10 minutes.
+The cut itself needs no code: a piece is a session, made with the list generated from the NAP for
+its countries (step 2). The first France + Switzerland build says how many countries a piece can
+hold.
+
+Not built:
+
+- three junctions or more;
+- a per-station connection time: a junction still uses a flat 10 minutes.
 
 Limits to know:
 
