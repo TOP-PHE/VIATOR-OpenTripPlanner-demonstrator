@@ -251,6 +251,38 @@ The orchestrator keeps a small number of engines running (one or two). A query f
 starts it, waits until it answers, and the least recently used engine is stopped. Sessions then cost
 disk, not memory. The first query after a start is slow; this is accepted.
 
+**Status: built, not yet run on a server.** `app/engine_demand.py` holds the rule and the loop; the
+worker gives it the docker calls.
+
+- **Opt-in per session**: the tick box "Start the engine on demand" (config `engine_on_demand`).
+  A session without it is never touched: its engine runs all the time, as before.
+- **What is kept running**: the `ENGINES_ON_DEMAND_MAX_RUNNING` (default 1) most recently used
+  on-demand engines. An engine never used is stopped. The worker's thread `engine-demand` applies
+  this every 5 s, stopping before it starts.
+- **A coverage run pins its engines**: the engine of a `running` run is always kept, even past the
+  maximum, and is never stopped for another session's search. A fan-out run pins every on-demand
+  session.
+- **What starts an engine**: a search of that one session (`/plan`, or a fan-out that asks a single
+  session), which waits up to `ENGINE_ON_DEMAND_WAIT_S` (default 300 s), and a coverage run, which
+  waits the same time before its engine check. A fan-out over several sessions starts nothing: it
+  would stop one on-demand engine to start the next at every search. It asks the engines that run
+  and says which are stopped.
+- **The record of use** is one file per session in `/data/generated/engine-demand/`, written by web
+  and by the coverage executor, read by the worker. No table, no migration.
+- **Reloads and max-memory rebuilds** leave the on-demand engines to the loop: a reload brings up
+  only the always-on engines, a max-memory rebuild restarts only those, and the loop does nothing
+  while that rebuild holds every engine down.
+
+Limits, known and accepted for now:
+
+- A full `docker compose up -d` on the host (the full-stack recovery) starts every engine at once;
+  the loop stops the extra ones within seconds, but they did start together.
+- Two people searching two on-demand sessions in turn, with one place, make the engines swap at
+  each search. The second search of a session that lost its place ends "engine still starting".
+- The federated planner and the station typeahead do not start an engine.
+- The Sessions page still shows such a session as serving while its engine is stopped.
+- A Stop of a coverage run is not seen during the wait for its engine.
+
 ### Step 6 — when one instance is not enough: cut by country
 
 Each piece is a complete multimodal session of one country or group of countries. The federated

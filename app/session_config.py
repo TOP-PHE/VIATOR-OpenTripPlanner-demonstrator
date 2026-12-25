@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from . import (
+    engine_demand,
     ingestion,
     motis_config,
     osm_filter,
@@ -57,7 +58,11 @@ def validate_settings(config: dict[str, Any]) -> None:
         otp_start_period.validate_start_period(config["otp_serve_start_period"])
     # True or false only, so a stray string never turns max-memory builds on
     # (`ingestion.wants_max_memory` reads only a literal true).
-    for flag in (ingestion.BUILD_MAX_MEMORY, ingestion.MOTIS_STAGED_BUILD):
+    for flag in (
+        ingestion.BUILD_MAX_MEMORY,
+        ingestion.MOTIS_STAGED_BUILD,
+        engine_demand.ON_DEMAND,
+    ):
         if flag in config and not isinstance(config[flag], bool):
             raise ValueError(f"{flag} must be true or false")
     if motis_config.MOTIS_IMPORT in config:

@@ -50,7 +50,7 @@ from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.orm import Session as DbSession
 from sqlalchemy.orm import defer
 
-from .. import config_service
+from .. import config_service, engine_demand
 from ..db import SessionLocal
 from ..journey import planner_dispatch, recorder
 from ..journey.canonical import CanonicalJourney
@@ -1297,6 +1297,10 @@ class _Phase1Snapshot:
     # it first started (its elapsed time counts from there).
     resumed: bool = False
     started_at: datetime | None = None
+    # The run's sessions whose engine is started on demand (`engine_demand`),
+    # and how long such an engine is awaited before the engine check.
+    on_demand_sessions: tuple[str, ...] = ()
+    engine_wait_s: float = 0.0
 
     def pairs_to_run(self) -> list[tuple[Hub, Hub]]:
         """The pairs this execution asks: every pair, less the done ones."""
@@ -1468,6 +1472,9 @@ def _phase1_snapshot_and_start(run_id: uuid.UUID) -> _Phase1Snapshot | None:
             reference_date_value=run.reference_date,
             cfg=cfg,
         )
+        on_demand_sessions, engine_wait_s = _on_demand_targets(
+            db, [session_id_for_pairs] if session_id_for_pairs else fanout_session_ids
+        )
         pairs = _hub_pairs(hubs_now, run.direction)
         done = _done_pairs_and_recount(db, run)
         todo = [p for p in pairs if (p[0].id, p[1].id) not in done]
@@ -1489,6 +1496,8 @@ def _phase1_snapshot_and_start(run_id: uuid.UUID) -> _Phase1Snapshot | None:
             cfg=cfg,
             window=window,
             todo_pairs=todo,
+            on_demand_sessions=on_demand_sessions,
+            engine_wait_s=engine_wait_s,
             resumed=isinstance(run.resume_count, int) and run.resume_count > 0,
             started_at=run.started_at,
         )
@@ -2486,6 +2495,55 @@ async def _engines_not_answering(run_id: uuid.UUID, snap: _Phase1Snapshot) -> li
     return down
 
 
+def _on_demand_targets(db: DbSession, session_ids: list[str]) -> tuple[tuple[str, ...], float]:
+    """Which of these sessions have an engine started on demand, and how long
+    one is awaited (the platform setting). Read once, with the run's other
+    inputs (`_phase1_snapshot_and_start`)."""
+    if not session_ids:
+        return (), 0.0
+    rows = db.execute(
+        select(SessionRow.id, SessionRow.config).where(SessionRow.id.in_(session_ids))
+    ).all()
+    on_demand = tuple(sorted(sid for sid, config in rows if engine_demand.wants_on_demand(config)))
+    if not on_demand:
+        return (), 0.0
+    return on_demand, float(config_service.get_all(db)["ENGINE_ON_DEMAND_WAIT_S"])
+
+
+async def _on_demand_probe(url: str) -> bool:
+    """One question to an engine being started; no log line per question."""
+    try:
+        async with httpx.AsyncClient(timeout=engine_demand.PROBE_TIMEOUT_S) as client:
+            await client.get(url)
+    except httpx.TransportError:
+        return False
+    return True
+
+
+async def _wake_on_demand_engines(run_id: uuid.UUID, snap: _Phase1Snapshot) -> None:
+    """Before the engine check: the run's engines that are started on demand
+    (`engine_demand`) are asked for and awaited. The run is `running`, so the
+    worker keeps them up until it ends. Never fails the run: the check that
+    follows names what still does not answer."""
+    targets = dict(_engine_targets(snap))
+    sids = [sid for sid in snap.on_demand_sessions if sid in targets]
+    if not sids:
+        return
+    wait_s = snap.engine_wait_s
+    log.info("coverage run %s: waiting up to %.0f s for on-demand engines", run_id, wait_s)
+    await asyncio.gather(
+        *(
+            engine_demand.ready(
+                sid,
+                planner_dispatch.planner_for_engine(targets[sid]).health_url(sid),
+                wait_s=wait_s,
+                probe=_on_demand_probe,
+            )
+            for sid in sids
+        )
+    )
+
+
 async def _check_engines_before_pairs(
     run_id: uuid.UUID, snap: _Phase1Snapshot, executor_id: str | None
 ) -> bool:
@@ -2494,6 +2552,7 @@ async def _check_engines_before_pairs(
     no answer (no write when its claim was lost), and False."""
     if not snap.pairs_to_run():
         return True
+    await _wake_on_demand_engines(run_id, snap)
     down = await _engines_not_answering(run_id, snap)
     if not down:
         return True

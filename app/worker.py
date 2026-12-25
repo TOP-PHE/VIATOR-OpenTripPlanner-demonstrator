@@ -39,6 +39,7 @@ from sqlalchemy import func, update
 from . import (
     country_gate,
     disk_guard,
+    engine_demand,
     engine_versions,
     graph_snapshots,
     gtfs_motis_clean,
@@ -240,6 +241,9 @@ def _start_services(services: list[str]) -> None:
     and mounts it over the config file. On 2026-10-02 that left loki, tempo,
     prometheus, grafana and promtail crash-looping on "is a directory".
     Anything still down is logged with the command to run on the host."""
+    # An engine started on demand is the demand loop's to start, once the
+    # marker of this rebuild is gone: only the one in use comes back.
+    services = _without_on_demand(services)
     if not services:
         return
     log.info("max-memory rebuild: restarting %d containers: %s", len(services), _log_safe(services))
@@ -358,6 +362,9 @@ def main() -> None:
 
     # #392 — coverage runs execute here, beside the build loop.
     _start_coverage_executor()
+
+    # Step 5 of the multimodal design — the engines started on demand.
+    _start_engine_demand()
 
     # The station module's 22.20 — the places ÖBB's planner answered in the coverage runs, kept
     # and sent to the module as ÖBB's stop list (the runs already stored first).
@@ -892,6 +899,112 @@ def _serving_session_services() -> list[str]:
         return [_service_name_for(r) for r in rows]
 
 
+# ── Engines started on demand (app/engine_demand.py) ────────────────
+# The rule and the loop are in that module; these are the database reads and
+# the docker calls it is given.
+
+
+def _on_demand_engines() -> list[engine_demand.Engine]:
+    """The serving sessions whose engine is started on demand, with their service."""
+    with SessionLocal() as db:
+        rows = db.query(SessionRow).filter(SessionRow.state == SessionState.SERVING.value).all()
+        return [
+            engine_demand.Engine(r.id, _service_name_for(r))
+            for r in rows
+            if engine_demand.wants_on_demand(r.config)
+        ]
+
+
+def _on_demand_services() -> set[str]:
+    """Their services. Empty when the sessions cannot be read: every engine is
+    then handled as one that runs all the time, as before this setting."""
+    try:
+        return {e.service for e in _on_demand_engines()}
+    except Exception:
+        log.exception("on-demand sessions could not be read; every engine handled as always on")
+        return set()
+
+
+def _without_on_demand(services: list[str]) -> list[str]:
+    """`services` without the engines started on demand, order kept."""
+    on_demand = _on_demand_services()
+    return [s for s in services if s not in on_demand]
+
+
+def _coverage_pinned_sessions() -> set[str]:
+    """The sessions a running coverage run asks: their engines are kept up. A
+    fan-out run (no session of its own) asks every session."""
+    from .models import NetworkCoverageRun
+
+    with SessionLocal() as db:
+        rows = (
+            db.query(NetworkCoverageRun.session_id)
+            .filter(NetworkCoverageRun.status == "running")
+            .all()
+        )
+    pinned = {sid for (sid,) in rows if sid}
+    if any(sid is None for (sid,) in rows):
+        pinned |= {e.session_id for e in _on_demand_engines()}
+    return pinned
+
+
+def _on_demand_max_running() -> int:
+    from . import config_service
+
+    with SessionLocal() as db:
+        return int(config_service.get_all(db)["ENGINES_ON_DEMAND_MAX_RUNNING"])
+
+
+def _start_on_demand(services: list[str]) -> None:
+    """`up -d` and not `start`: an engine never used has no container yet."""
+    r = _compose("up", "-d", "--no-deps", *services)
+    if r.returncode != 0:
+        log.warning(
+            "engine demand: start of %s failed (exit %s): %s",
+            _log_safe(services),
+            r.returncode,
+            r.stderr.strip(),
+        )
+
+
+def _stop_on_demand(services: list[str]) -> None:
+    r = _compose("stop", *services)
+    if r.returncode != 0:
+        log.warning(
+            "engine demand: stop of %s failed (exit %s): %s",
+            _log_safe(services),
+            r.returncode,
+            r.stderr.strip(),
+        )
+
+
+def _engine_demand_loop() -> engine_demand.DemandLoop:
+    return engine_demand.DemandLoop(
+        engines=_on_demand_engines,
+        pinned=_coverage_pinned_sessions,
+        max_running=_on_demand_max_running,
+        running=_running_services,
+        start=_start_on_demand,
+        stop=_stop_on_demand,
+        # A max-memory rebuild holds every engine down until its marker is gone.
+        paused=_MAXMEM_MARKER.exists,
+        always_on=_serving_session_services,
+    )
+
+
+def _start_engine_demand() -> threading.Thread | None:
+    """Start the thread that keeps the engines started on demand (non-fatal)."""
+    try:
+        thread = threading.Thread(
+            target=_engine_demand_loop().serve_forever, name="engine-demand", daemon=True
+        )
+        thread.start()
+    except Exception:
+        log.exception("engine demand thread not started (non-fatal)")
+        return None
+    return thread
+
+
 def _parse_otp_service_names(ps_output: str) -> set[str]:
     """Extract per-session OTP compose service names from `docker ps` output.
 
@@ -1012,8 +1125,11 @@ def handle_reload_trigger() -> None:
     # specific service names keeps a broken include from triggering rebuilds
     # of long-running services (web, nginx, postgres) on every retry.
     serving_services = _serving_session_services()
-    if not serving_services:
-        log.info("reload trigger seen but no sessions in serving state; skipping compose up")
+    # An engine started on demand is brought up by the demand loop when it is
+    # used, never here: a reload must not start every stopped engine at once.
+    up_services = _without_on_demand(serving_services)
+    if not up_services:
+        log.info("reload trigger seen but no always-on session in serving state; no compose up")
     else:
         # docker compose up -d --no-deps <services>:
         # --no-deps prevents touching web/nginx/postgres even if the
@@ -1029,7 +1145,7 @@ def handle_reload_trigger() -> None:
             "up",
             "-d",
             "--no-deps",
-            *serving_services,
+            *up_services,
         ]
         up = subprocess.run(  # noqa: S603
             up_cmd,

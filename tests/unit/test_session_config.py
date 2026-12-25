@@ -85,8 +85,17 @@ def test_the_start_period_is_checked_and_kept_as_it_was_sent() -> None:
         ("otp_serve_start_period", True),
         ("otp_timezone", "Nowhere/Invented"),
         ("build_max_memory", "true"),
+        ("engine_on_demand", "true"),
+        ("engine_on_demand", 1),
     ],
 )
 def test_a_setting_that_is_not_valid_is_refused(key: str, value: Any) -> None:
     with pytest.raises(ValueError):
         session_config.validate_settings({key: value})
+
+
+def test_the_engine_on_demand_setting_is_kept_as_a_true_or_false() -> None:
+    for value in (True, False):
+        config: dict[str, Any] = {"engine_on_demand": value}
+        session_config.validate_settings(config)
+        assert config == {"engine_on_demand": value}
