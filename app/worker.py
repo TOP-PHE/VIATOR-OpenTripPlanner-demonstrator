@@ -44,6 +44,7 @@ from . import (
     gtfs_motis_clean,
     ingestion,
     memory_caps,
+    motis_build,
     motis_timezones,
     netex_calendar,
     refresh_progress,
@@ -1912,13 +1913,24 @@ def run_build_motis(
             "--data",
             in_container_data,
         ]
-        log.info("session %s MOTIS build: /motis import", sid)
-        import_proc = subprocess.run(  # noqa: S603
-            import_cmd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        staged = _motis_staged_build(sid)
+        log.info("session %s MOTIS build: /motis import%s", sid, " (in stages)" if staged else "")
+        stage_notes: list[str] = []
+        import_proc: Any
+        if staged:
+            # One container per import task (app/motis_build.py): the job's log
+            # then says what each task cost and which one a failure stopped in.
+            import_proc = motis_build.run_staged(
+                import_cmd, run=_run_motis_stage, container_name=container_name
+            )
+            stage_notes = import_proc.lines()
+        else:
+            import_proc = subprocess.run(  # noqa: S603
+                import_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
         motis_stdout, motis_error = _split_motis_error(import_proc.stdout or "")
         output = (
             # Records which engine built this graph. Under the old `:latest` the
@@ -1950,6 +1962,7 @@ def run_build_motis(
                 for line in netex_notes
                 + tz_notes
                 + motis_timezones.import_error_lines(staging / "logs" / "tt.txt")
+                + stage_notes
             )
         )
 
@@ -2052,6 +2065,26 @@ _MOTIS_COPIES = {
         "gtfs",
     ),
 }
+
+
+def _run_motis_stage(cmd: list[str], **kwargs: Any) -> Any:
+    """`subprocess.run`, looked up at call time: the commands are the import's
+    own (constants and names from the filesystem) and `docker stats` of the
+    build's container."""
+    return subprocess.run(cmd, **kwargs)  # noqa: S603
+
+
+def _motis_staged_build(session_id: str) -> bool:
+    """True when the session asks for its import one task per container
+    (`ingestion.wants_staged_build`). Never fails the build: a database error
+    gives the one-container import, the behaviour before."""
+    try:
+        with SessionLocal() as db:
+            row = db.get(SessionRow, session_id)
+            return row is not None and ingestion.wants_staged_build(row.config)
+    except Exception as exc:
+        log.warning("MOTIS staged build not read for %s (%s)", session_id, type(exc).__name__)
+        return False
 
 
 def _motis_dataset_timezones(session_id: str) -> dict[str, str]:

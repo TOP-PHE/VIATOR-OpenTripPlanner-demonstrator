@@ -40,6 +40,9 @@ from .settings import settings
 # A session's config key: true = every rebuild of the session in max-memory
 # mode, the ones a refresh or an upload queues included (`wants_max_memory`).
 BUILD_MAX_MEMORY = "build_max_memory"
+# A session's config key: true = a MOTIS build runs its import one task per
+# container (`app/motis_build.py`, `wants_staged_build`).
+MOTIS_STAGED_BUILD = "motis_staged_build"
 # Said in a job's log when the max-memory mode came from that setting.
 _MAX_MEMORY_SETTING = " (max-memory: the session's setting)"
 
@@ -686,6 +689,13 @@ def _rotate_all(subdir: Path) -> None:
         name = existing.name
         if existing.is_file() and not _OLD_RE.search(name) and not name.endswith(_TMP_SUFFIX):
             existing.rename(existing.with_suffix(existing.suffix + ".old"))
+
+
+def wants_staged_build(config: object) -> bool:
+    """True when a session's config asks for its MOTIS import one task per
+    container (`MOTIS_STAGED_BUILD` set to true). Anything but a literal true
+    is off."""
+    return isinstance(config, dict) and config.get(MOTIS_STAGED_BUILD) is True
 
 
 def wants_max_memory(config: object) -> bool:
