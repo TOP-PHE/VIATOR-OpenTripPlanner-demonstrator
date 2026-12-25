@@ -75,6 +75,10 @@ def served_uics(stops: list[tuple[str | None, float | None, float | None]]) -> s
     return out
 
 
+# A position this close to 0,0 is an unset field, not a station (about 1 m).
+_UNSET_DEGREES = 1e-5
+
+
 def served_positions(
     stops: list[tuple[str | None, float | None, float | None]],
 ) -> dict[str, tuple[float, float]]:
@@ -89,7 +93,9 @@ def served_positions(
             continue
         if not (math.isfinite(lat) and math.isfinite(lon)):
             continue
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (lat == 0.0 and lon == 0.0):
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            continue
+        if abs(lat) < _UNSET_DEGREES and abs(lon) < _UNSET_DEGREES:
             continue
         out[uic] = (lat, lon)
     return out
