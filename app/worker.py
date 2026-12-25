@@ -45,6 +45,7 @@ from . import (
     ingestion,
     memory_caps,
     motis_build,
+    motis_config,
     motis_timezones,
     netex_calendar,
     refresh_progress,
@@ -1897,6 +1898,12 @@ def run_build_motis(
         except Exception as exc:  # never fail the build over this
             log.warning("MOTIS time zones not written for %s (%s)", sid, type(exc).__name__)
             tz_notes = [f"motis time zone: not written ({type(exc).__name__})"]
+        # The session's own choices (app/motis_config.py), after MOTIS wrote its own.
+        try:
+            setting_notes = motis_config.apply(config_yml, _motis_import_settings(sid))
+        except Exception as exc:  # never fail the build over this
+            log.warning("MOTIS settings not written for %s (%s)", sid, type(exc).__name__)
+            setting_notes = [f"motis setting: not written ({type(exc).__name__})"]
 
         # `/motis import --data <dir>` reads <dir>/config.yml and writes
         # preprocessed data flat into <dir>. Without `--data` it defaults to
@@ -1961,6 +1968,7 @@ def run_build_motis(
                 f"[viator] {line}\n"
                 for line in netex_notes
                 + tz_notes
+                + setting_notes
                 + motis_timezones.import_error_lines(staging / "logs" / "tt.txt")
                 + stage_notes
             )
@@ -2085,6 +2093,18 @@ def _motis_staged_build(session_id: str) -> bool:
     except Exception as exc:
         log.warning("MOTIS staged build not read for %s (%s)", session_id, type(exc).__name__)
         return False
+
+
+def _motis_import_settings(session_id: str) -> dict[str, bool]:
+    """The session's own MOTIS settings (`motis_config.settings_of`). Never
+    fails the build: a database error gives none, MOTIS's own choices."""
+    try:
+        with SessionLocal() as db:
+            row = db.get(SessionRow, session_id)
+            return motis_config.settings_of(row.config) if row is not None else {}
+    except Exception as exc:
+        log.warning("MOTIS settings not read for %s (%s)", session_id, type(exc).__name__)
+        return {}
 
 
 def _motis_dataset_timezones(session_id: str) -> dict[str, str]:

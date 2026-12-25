@@ -481,6 +481,32 @@
               the job log says how long each took, how much memory it held and which one a failed
               build stopped in. Same result; a little slower. Saved at once.</span>
             </label>
+            {# The session's own MOTIS settings (config `motis_import`, app/motis_config.py).
+               A box shows the session's choice, else what MOTIS writes itself. Saved at once. #}
+            {% set mi = (s.config.get('motis_import') if s.config else none) or {} %}
+            <div class="hint" data-role="motis-settings" style="margin-top: 0.5rem">
+              <strong>What MOTIS prepares</strong> — used by the next rebuild. Saved at once.
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+                <input type="checkbox" data-role="motis-setting" data-name="footpaths" data-sid="{{ s.id }}"{% if mi.get('footpaths', false) is sameas true %} checked{% endif %}>
+                <span><strong>Walks between nearby stops</strong> — computed on the streets, so a tram
+                stop and a station connect even when no feed says so. Longer build.</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+                <input type="checkbox" data-role="motis-setting" data-name="geocoding" data-sid="{{ s.id }}"{% if mi.get('geocoding', true) is sameas true %} checked{% endif %}>
+                <span><strong>Place search</strong> — the search box finds this session's stops that
+                the station list lacks (tram and bus stops).</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+                <input type="checkbox" data-role="motis-setting" data-name="shapes" data-sid="{{ s.id }}"{% if mi.get('shapes', true) is sameas true %} checked{% endif %}>
+                <span><strong>Exact route shapes</strong> — for drawing trips on a map. VIATOR draws
+                none.</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+                <input type="checkbox" data-role="motis-setting" data-name="railviz" data-sid="{{ s.id }}"{% if mi.get('railviz', true) is sameas true %} checked{% endif %}>
+                <span><strong>Live map index</strong> — held in memory by the running engine. VIATOR
+                does not use it.</span>
+              </label>
+            </div>
             <div data-role="jobs" data-sid="{{ s.id }}" style="margin-top: 0.75rem">
               <em class="hint">Job list will load when this section is expanded.</em>
             </div>
@@ -3313,6 +3339,41 @@ async function saveStagedBuild(box) {
 
 document.querySelectorAll('input[data-role="staged-build"]').forEach(box => {
   box.addEventListener('change', () => saveStagedBuild(box));
+});
+
+// ─── The session's own MOTIS settings ───────────────────────────────
+// config.motis_import, one name per box, saved at once (app/motis_config.py).
+function motisImportWith(cfg, name, on) {
+  return { ...cfg, motis_import: { ...cfg.motis_import, [name]: on } };
+}
+
+async function saveMotisSetting(box) {
+  const sid = box.dataset.sid;
+  const on = box.checked;
+  const row = document.querySelector(`tr[data-sid="${sid}"]`);
+  const cfg = motisImportWith(JSON.parse(row?.dataset.config || '{}'), box.dataset.name, on);
+  box.disabled = true;
+  try {
+    const r = await fetch(`/api/sessions/${sid}`, {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({config: cfg}),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.checked = !on;
+      showToast('error', (body.detail && body.detail.message) || body.detail || `Failed (${r.status})`);
+      return;
+    }
+    if (row) row.dataset.config = JSON.stringify(body.config);
+    forgetSessionList();
+    showToast('success', `Saved for ${sid}: used by its next MOTIS rebuild`);
+  } finally {
+    box.disabled = false;
+  }
+}
+
+document.querySelectorAll('input[data-role="motis-setting"]').forEach(box => {
+  box.addEventListener('change', () => saveMotisSetting(box));
 });
 
 // ─── Promote ────────────────────────────────────────────────────────
