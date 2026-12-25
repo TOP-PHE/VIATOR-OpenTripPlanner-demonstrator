@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     ingestion,
+    motis_config,
     osm_filter,
     osm_geo,
     otp_api_timeout,
@@ -59,5 +60,9 @@ def validate_settings(config: dict[str, Any]) -> None:
     for flag in (ingestion.BUILD_MAX_MEMORY, ingestion.MOTIS_STAGED_BUILD):
         if flag in config and not isinstance(config[flag], bool):
             raise ValueError(f"{flag} must be true or false")
+    if motis_config.MOTIS_IMPORT in config:
+        config[motis_config.MOTIS_IMPORT] = motis_config.check_settings(
+            config[motis_config.MOTIS_IMPORT]
+        )
     if "osm_countries" in config:
         config["osm_countries"] = osm_geo.validate_countries(config["osm_countries"])

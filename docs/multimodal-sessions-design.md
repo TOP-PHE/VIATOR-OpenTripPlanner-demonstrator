@@ -202,9 +202,36 @@ Not done:
 
 ### Step 4 — VIATOR writes the MOTIS configuration
 
-Instead of only removing `tiles:`, VIATOR sets, per session: `with_shapes`, `railviz`,
-`osr_footpath`, `geocoding`, the timetable window, and the dataset list. The session form shows
-these as plain choices ("draw the exact route on the map: yes/no").
+**Status: built, not yet run against MOTIS.**
+
+What `motis config` writes when it is given an OSM file and feeds (MOTIS 2.11.2, `src/config.cc`,
+`config::read_simple`, read 2026-12-25): street routing, geocoding and reverse geocoding **on**;
+the timetable with `railviz` and `with_shapes` **on**; `osr_footpath` **off**; no trip-based
+routing (`tb`), no routed shapes. So every session built so far has no walk computed on the streets
+between nearby stops: a transfer exists only where a feed gives one or where MOTIS links two stops
+by distance.
+
+Done (`app/motis_config.py`): a session's config key `motis_import` holds four choices, each true
+or false; one left out keeps what MOTIS wrote. The build writes them into `config.yml` between
+`motis config` and `motis import`, and the job log says each one.
+
+| Choice | `config.yml` | Effect |
+|---|---|---|
+| `footpaths` | `osr_footpath` | Walks between nearby stops computed on the streets (import task `osr_footpath`). Longer build. The one that matters for tram to train. |
+| `geocoding` | `geocoding`, `reverse_geocoding` | MOTIS's place search (tasks `adr`, `adr_extend`). The search box uses it for stops the station list lacks. |
+| `shapes` | `timetable.with_shapes` | Exact route of each trip, for a map. VIATOR draws none. |
+| `railviz` | `timetable.railviz` | Index of the live vehicle map, built at each start of the engine (`src/data.cc`) and held in memory. VIATOR does not call `map/trips`; `map/stops` does not need it. |
+
+A choice MOTIS would refuse (`config::verify`: walks without street routing, shapes off while
+routed shapes are asked) is left out and the log says why. The Sessions page shows the four as tick
+boxes under "What MOTIS prepares".
+
+Not done:
+
+- The timetable window (`first_day`, `num_days`): a weak lever (§2), left at MOTIS's 365 days.
+- The dataset list is still MOTIS's (`motis config` names a dataset by its file).
+- What each choice saves or costs in memory and time is **not measured**. The staged build (step 3)
+  will say it for the import; the running engine's memory has to be read on the server.
 
 ### Step 5 — engines started on demand
 
@@ -236,7 +263,7 @@ the memory of the running engine. Three outcomes:
 1. Memory of a France + Switzerland import: unknown until measured.
 2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
    source of 2.11.2); a first staged build on the server will confirm it.
-3. What `motis config` enables by default.
+3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
 4. Licences: some city feeds are published for non-commercial use only. The check belongs in step 2.
 5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Unchanged by
    this design.
