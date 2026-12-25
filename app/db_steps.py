@@ -11,10 +11,11 @@ other. `db_step(fn, db, ...)` picks the thread:
   the same transaction ran, and the handler awaited an engine or a download
   since) runs on a limiter of its own, `DB_STEP_TOKENS` threads.
 
-Why two: when the pool (SQLAlchemy's default, 5 + 10 overflow) is exhausted,
-up to 40 sync handlers can hold every anyio thread, each waiting up to
-`pool_timeout` (30 s) for a connection. The connections are held by async
-handlers whose next step, the commit that gives one back, needs a thread. In
+Why two: when the pool (`DB_POOL_SIZE` + `DB_MAX_OVERFLOW`, 10 + 10 by
+default, app/db.py) is exhausted, up to 40 sync handlers can hold every anyio
+thread, each waiting up to `DB_POOL_TIMEOUT_SECONDS` (30) for a connection.
+The connections are held by async handlers whose next step, the commit that
+gives one back, needs a thread. In
 the shared pool that commit would queue behind the waiters, and the waiters
 would time out (500s) while the connections were about to come back (the
 lens-A review of #405 reproduced it on PostgreSQL). On their own limiter
@@ -48,10 +49,12 @@ import anyio
 import anyio.to_thread
 from sqlalchemy.orm import Session
 
-# One more than the pool's 5 + 10 connections (app/db.py keeps SQLAlchemy's
-# defaults): at most 15 sessions hold a connection at once, so at most 15
-# held steps run at once and none waits for a token.
-DB_STEP_TOKENS = 16
+from .settings import settings
+
+# One more than the pool can hand out (app/db.py): at most that many sessions
+# hold a connection at once, so at most that many held steps run at once and
+# none waits for a token.
+DB_STEP_TOKENS = settings.db_pool_size + settings.db_max_overflow + 1
 
 # Per event loop, as anyio's own default limiter is: web's loop and each
 # test's loop get their own.

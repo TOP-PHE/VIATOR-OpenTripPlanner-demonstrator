@@ -1897,7 +1897,7 @@ seams are drawn where a real product would draw them, so nothing has to be unpic
 | `app/config_service.py` | Read path (30 s per-process cache), write path (validate → persist → audit → invalidate → hot-swap concurrency gates) |
 | `app/credentials.py` | HKDF key derivation from `JWT_SECRET`, AES-256-GCM encrypt/decrypt, and the httpx auth-injection helper — all in one file on purpose |
 | `app/audit.py` | 20-line append helper. Deliberately boring; callers shape the metadata and own the commit |
-| `app/db.py` | SQLAlchemy engine + `SessionLocal` + the `get_db` FastAPI dependency. Schema is Alembic's, never `create_all()` |
+| `app/db.py` | SQLAlchemy engine + `SessionLocal` + the `get_db` FastAPI dependency. Pool `DB_POOL_SIZE` + `DB_MAX_OVERFLOW` (10 + 10 per process), connections named by `DB_APPLICATION_NAME`; `app/db_steps.py`'s `DB_STEP_TOKENS` follows the pool. The server's settings are in `docker-compose.yml` (admin-guide §5.10). Schema is Alembic's, never `create_all()` |
 | `app/logging_config.py` | structlog + stdlib unified into one JSON renderer chain, every string through `app/url_redaction.py` |
 | `app/middleware/request_id.py` | Binds a `request_id` contextvar per request; echoes `X-Request-ID` |
 | `app/metrics.py` | Prometheus HTTP middleware, four DB-derived gauges, the federated planner's tries counter, `/metrics` |

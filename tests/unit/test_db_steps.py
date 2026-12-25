@@ -11,7 +11,7 @@ import anyio.to_thread
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
-from app import db_steps
+from app import db, db_steps
 
 
 def _session() -> Session:
@@ -60,5 +60,6 @@ def test_each_loop_has_its_own_limiter_with_one_token_more_than_the_pool() -> No
 
     first, second = asyncio.run(_limiter()), asyncio.run(_limiter())
     assert first is not second
-    pool = create_engine("postgresql+psycopg://zz:zz@zz.invalid/zz").pool
+    # The application's own pool (app/db.py, DB_POOL_SIZE + DB_MAX_OVERFLOW), not SQLAlchemy's default.
+    pool = db.engine.pool
     assert pool.size() + pool._max_overflow + 1 == db_steps.DB_STEP_TOKENS

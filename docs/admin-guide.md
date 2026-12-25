@@ -1521,6 +1521,45 @@ instead of 40g; the cap follows the heap (6g → 12g). The new heap applies at t
 *Promote to serving* (allowed again on a serving session; it rewrites the compose file and the
 worker recreates the container) or at the next deploy.
 
+### 5.10 The database server (PostgreSQL)
+
+One PostgreSQL server holds VIATOR's database and the station module's. It used to run on the
+image's defaults, sized for a small machine. `docker/docker-compose.yml` now sets it; each value
+can be changed in `docker/.env`, and a change restarts postgres at the next `docker compose up -d`
+(a few seconds; web and the worker reconnect by themselves).
+
+| Setting (`.env`) | Default | What it is |
+|---|---|---|
+| `POSTGRES_SHARED_BUFFERS` | `2GB` | The page cache postgres keeps itself (the image's default: 128 MB). |
+| `POSTGRES_EFFECTIVE_CACHE_SIZE` | `16GB` | What the planner may count on from the operating system's cache. Allocates nothing. |
+| `POSTGRES_WORK_MEM` | `32MB` | Per sort or hash of a statement, before it spills to disk (default: 4 MB). |
+| `POSTGRES_MAINTENANCE_WORK_MEM` | `512MB` | For VACUUM and index builds (default: 64 MB). |
+| `POSTGRES_RANDOM_PAGE_COST` | `1.1` | SSD or NVMe; set `4` on spinning disks. |
+| `POSTGRES_LOG_MIN_DURATION_MS` | `1000` | Statements slower than this are written to postgres's log, without their parameters. `-1` = none. |
+| `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | `10`, `10` | Connections of web and of the worker, each: a pool, plus as many more when it is busy (was 5 + 10). |
+
+Fixed: JIT compilation is off (it was most of the time of the station module's longer statements:
+1.5 s of 2.7 s), the write-ahead log is compressed, and `/dev/shm` is 1 GB. Each process names its
+connections: `viator-web`, `viator-worker` (and the station module its own).
+
+**What statements cost.** The server keeps, per statement, how often it ran and what it took
+(`pg_stat_statements`). The twenty that took the most time in all:
+
+```bash
+docker compose -p viator exec -T postgres psql -U viator -d viator -c "SELECT round(total_exec_time) AS total_ms, calls, round(mean_exec_time, 1) AS mean_ms, left(query, 100) AS query FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 20;"
+```
+
+`SELECT pg_stat_statements_reset();` starts the count again, for instance before a coverage run.
+Who is connected, and since when: `SELECT application_name, state, now() - query_start AS running
+FROM pg_stat_activity WHERE datname IS NOT NULL ORDER BY running DESC NULLS LAST;`.
+
+**Autovacuum.** The four tables a coverage run or a search fills (`journey_searches`,
+`journey_search_executions`, `journey_trips`, `network_coverage_results`) are vacuumed once 2 % of
+their rows are dead and analysed once 1 % have changed, instead of 20 % and 10 %.
+
+**Connections.** Web and the worker hold at most 20 each, the station module 12; the server
+accepts 100. Raising the pools much beyond that needs `max_connections` raised too.
+
 ---
 
 ## 6. Troubleshooting
