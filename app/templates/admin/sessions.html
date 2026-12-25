@@ -3344,7 +3344,7 @@ document.querySelectorAll('input[data-role="staged-build"]').forEach(box => {
 // ─── The session's own MOTIS settings ───────────────────────────────
 // config.motis_import, one name per box, saved at once (app/motis_config.py).
 function motisImportWith(cfg, name, on) {
-  return { ...cfg, motis_import: { ...(cfg.motis_import || {}), [name]: on } };
+  return { ...cfg, motis_import: { ...cfg.motis_import, [name]: on } };
 }
 
 async function saveMotisSetting(box) {
