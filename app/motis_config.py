@@ -16,6 +16,17 @@ each true or false; one left out keeps what MOTIS wrote:
 | `shapes`    | `timetable.with_shapes`                    | The exact route of each trip from the feeds' shapes, for a map. VIATOR draws none. |
 | `railviz`   | `timetable.railviz`                        | The index of the live map of vehicles (`map/trips`), built at each start of the engine and held in memory. VIATOR does not call it. |
 | `geocoding` | `geocoding` and `reverse_geocoding`        | MOTIS's place search (import tasks `adr`, `adr_extend`). VIATOR's search box asks it for the stops the station list lacks (`app/api/geocode.py`). |
+| `merge_duplicates` | `timetable.merge_dupes_inter_src`   | The same trip given by two feeds runs once. Off in MOTIS. See below. |
+
+**What MOTIS calls a duplicate** (nigiri 0a08a1c, `loader/merge_duplicates.cc`
+and `build_footpaths.cc`, read 2026-12-25): two trips of different feeds
+with the same number of stops, each stop of one linked by MOTIS to the stop
+of the other at the same rank (its own linking of nearby stops), the same
+first departure minute, times that differ in all by less than one minute a
+stop, and at least one common day. On the common days one of the two no
+longer runs; a trip only one feed carries is untouched. Stops the two feeds
+place too far apart for MOTIS to link are not compared: such a trip stays
+double.
 
 The file is edited as text, line by line, like the two edits before it:
 MOTIS's YAML is plain (no anchors, no flow style) and the worker has no YAML
@@ -49,6 +60,9 @@ SETTINGS: dict[str, Setting] = {
     "shapes": Setting(("with_shapes",), True, "exact route shapes"),
     "railviz": Setting(("railviz",), True, "live map index"),
     "geocoding": Setting(("geocoding", "reverse_geocoding"), False, "place search"),
+    "merge_duplicates": Setting(
+        ("merge_dupes_inter_src",), True, "merging of a trip two feeds give"
+    ),
 }
 
 _KEY_LINE_RE = re.compile(r"^(?P<indent> *)(?P<key>[A-Za-z_]+):(?P<value>.*)$")

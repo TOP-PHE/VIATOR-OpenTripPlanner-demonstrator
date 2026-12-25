@@ -222,6 +222,18 @@ or false; one left out keeps what MOTIS wrote. The build writes them into `confi
 | `shapes` | `timetable.with_shapes` | Exact route of each trip, for a map. VIATOR draws none. |
 | `railviz` | `timetable.railviz` | Index of the live vehicle map, built at each start of the engine (`src/data.cc`) and held in memory. VIATOR does not call `map/trips`; `map/stops` does not need it. |
 
+A fifth choice, `merge_duplicates` (`timetable.merge_dupes_inter_src`, off in MOTIS), added
+2026-12-25 for the owner's rule on duplicates (single-network files first, from an aggregate only
+what exists nowhere else, so that no timetable is lost). MOTIS applies that rule per trip: two trips
+of different feeds with the same number of stops, each stop linked by MOTIS to the other's at the
+same rank, the same first departure minute, times differing in all by less than one minute a stop,
+and a common day, run once on their common days; a trip only one feed carries is kept (nigiri
+0a08a1c, `loader/merge_duplicates.cc`). So the first France + Switzerland build loads **every**
+feed, the regional aggregates and the feeds marked "to review" included, with this choice on. Not
+measured: how many trips it merges, and how many stay double because the two feeds place a stop too
+far apart for MOTIS to link. The network-by-network comparison of step 2 is needed only if that
+second number is large.
+
 A choice MOTIS would refuse (`config::verify`: walks without street routing, shapes off while
 routed shapes are asked) is left out and the log says why. The Sessions page shows the four as tick
 boxes under "What MOTIS prepares".

@@ -62,6 +62,17 @@ def test_shapes_and_railviz_are_set_in_the_timetable_only() -> None:
     ]
 
 
+def test_merging_duplicates_is_a_timetable_setting_motis_leaves_off() -> None:
+    text, notes = motis_config.rewrite(_CONFIG, {"merge_duplicates": True})
+    lines = _lines(text)
+    assert lines[lines.index("timetable:") + 1] == "  merge_dupes_inter_src: true"
+    # Only between feeds: duplicates inside one feed are not asked.
+    assert "merge_dupes_intra_src" not in text
+    assert notes == [
+        "motis setting: merging of a trip two feeds give on (timetable.merge_dupes_inter_src)"
+    ]
+
+
 def test_geocoding_sets_both_of_motis_s_keys() -> None:
     text, _ = motis_config.rewrite(_CONFIG, {"geocoding": False})
     assert "geocoding: false" in _lines(text)
