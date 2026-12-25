@@ -481,6 +481,21 @@ class _ViaRoute:
     second_hubs: frozenset[str]
 
 
+def _routes_between(
+    so: SessionRow, sd: SessionRow, sessions: list[SessionRow], served: dict[str, set[str]]
+) -> list[_ViaRoute]:
+    """The sessions that share stations with both `so` and `sd`."""
+    routes: list[_ViaRoute] = []
+    for middle in sessions:
+        if middle.id in (so.id, sd.id):
+            continue
+        first = connection_hubs(served[so.id], served[middle.id])
+        second = connection_hubs(served[middle.id], served[sd.id])
+        if first and second:
+            routes.append(_ViaRoute(so, middle, sd, frozenset(first), frozenset(second)))
+    return routes
+
+
 def _via_routes(
     origin_sessions: list[SessionRow],
     dest_sessions: list[SessionRow],
@@ -493,15 +508,8 @@ def _via_routes(
     routes: list[_ViaRoute] = []
     for so in origin_sessions:
         for sd in dest_sessions:
-            if so.id == sd.id or connection_hubs(served[so.id], served[sd.id]):
-                continue
-            for middle in sessions:
-                if middle.id in (so.id, sd.id):
-                    continue
-                first = connection_hubs(served[so.id], served[middle.id])
-                second = connection_hubs(served[middle.id], served[sd.id])
-                if first and second:
-                    routes.append(_ViaRoute(so, middle, sd, frozenset(first), frozenset(second)))
+            if so.id != sd.id and not connection_hubs(served[so.id], served[sd.id]):
+                routes.extend(_routes_between(so, sd, sessions, served))
     return routes
 
 
@@ -624,6 +632,34 @@ async def _stitch_pair(
     return out
 
 
+async def _finish_via(
+    ctx: _LegContext,
+    route: _ViaRoute,
+    leg1: CanonicalJourney,
+    hubs: tuple[str, str],
+    dest_uic: str,
+    mct_seconds: int,
+) -> CanonicalJourney | None:
+    """The two last legs of a stitch through a third session, after `leg1`
+    has reached the first hub; None when one of them has no answer."""
+    first, second = hubs
+    if leg1.arrival is None:
+        return None
+    after_first = earliest_next_departure(leg1.arrival.timetabled, mct_seconds)
+    leg2 = await _fetch_leg(ctx, route.middle, first, second, after_first)
+    if not leg2 or leg2[0].arrival is None:
+        return None
+    after_second = earliest_next_departure(leg2[0].arrival.timetabled, mct_seconds)
+    leg3 = await _fetch_leg(ctx, route.dest, second, dest_uic, after_second)
+    if not leg3:
+        return None
+    return assemble_stitch(
+        [leg1, leg2[0], leg3[0]],
+        via_hubs=[first, second],
+        session_ids=[route.origin.id, route.middle.id, route.dest.id],
+    )
+
+
 async def _stitch_via(
     ctx: _LegContext,
     route: _ViaRoute,
@@ -639,29 +675,17 @@ async def _stitch_via(
     and the connection time has passed. The first answer of each leg is taken."""
     first_hubs = rank_hubs(set(route.first_hubs), ctx.coords, origin_uic, dest_uic)[:MAX_VIA_HUBS]
     second_hubs = rank_hubs(set(route.second_hubs), ctx.coords, origin_uic, dest_uic)[:MAX_VIA_HUBS]
-    sessions = [route.origin.id, route.middle.id, route.dest.id]
     out: list[CanonicalJourney] = []
     for first in first_hubs:
         leg1 = await _fetch_leg(ctx, route.origin, origin_uic, first, when)
-        if not leg1 or leg1[0].arrival is None:
+        if not leg1:
             continue
-        after_first = earliest_next_departure(leg1[0].arrival.timetabled, mct_seconds)
         for second in second_hubs:
             if second == first:
                 continue
-            leg2 = await _fetch_leg(ctx, route.middle, first, second, after_first)
-            if not leg2 or leg2[0].arrival is None:
-                continue
-            after_second = earliest_next_departure(leg2[0].arrival.timetabled, mct_seconds)
-            leg3 = await _fetch_leg(ctx, route.dest, second, dest_uic, after_second)
-            if leg3:
-                out.append(
-                    assemble_stitch(
-                        [leg1[0], leg2[0], leg3[0]],
-                        via_hubs=[first, second],
-                        session_ids=sessions,
-                    )
-                )
+            stitch = await _finish_via(ctx, route, leg1[0], (first, second), dest_uic, mct_seconds)
+            if stitch is not None:
+                out.append(stitch)
     return out
 
 
