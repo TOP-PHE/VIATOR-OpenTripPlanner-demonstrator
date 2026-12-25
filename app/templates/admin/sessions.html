@@ -506,6 +506,12 @@
                 <span><strong>Live map index</strong> — held in memory by the running engine. VIATOR
                 does not use it.</span>
               </label>
+              <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+                <input type="checkbox" data-role="motis-setting" data-name="merge_duplicates" data-sid="{{ s.id }}"{% if mi.get('merge_duplicates', false) is sameas true %} checked{% endif %}>
+                <span><strong>Merge a trip two feeds give</strong> — same stops, same times, same
+                days: it runs once. A trip only one feed carries is kept. For a session that loads
+                a network's own file and an aggregate holding it too.</span>
+              </label>
             </div>
             <div data-role="jobs" data-sid="{{ s.id }}" style="margin-top: 0.75rem">
               <em class="hint">Job list will load when this section is expanded.</em>
