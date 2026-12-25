@@ -289,6 +289,35 @@ Each piece is a complete multimodal session of one country or group of countries
 planner joins them at border stations. Today it queries OTP sessions and makes one junction; making
 it query MOTIS sessions is new work, to be designed when step 5 is in place.
 
+**Status: first half built; the cut itself waits for the measurement.**
+
+What the federated planner (`app/journey/federated_planner.py`) needed to join two multimodal MOTIS
+sessions, read in the code:
+
+- It already asks each session through the engine dispatcher, and the MOTIS client always routes
+  by position, so a MOTIS session answers a leg like an OTP one. Now covered by tests of a stitch
+  between two MOTIS sessions.
+- It found the stations two sessions share in their GTFS `stops.txt` only: a NeTEx feed gave none.
+  It now also reads the session's **stop extracts** (`inbox/<sid>/_extracts/`, made for the station
+  module from GTFS and NeTEx alike), by the same code rule as before.
+- A shared station had to have a `master_stations` (Trainline) position to be used. A station only
+  the feeds place now takes the position its feed states; a position `master_stations` or the
+  request gives is never replaced.
+
+Not built, and waiting for the first France + Switzerland build to say what size a piece can be:
+
+- the cut into pieces (which countries together);
+- more than one junction (France → Switzerland → Italy needs two);
+- a per-station connection time: the junction still uses a flat 10 minutes.
+
+Limits to know:
+
+- Two pieces are joined only at stations both feeds name with the same UIC code. A Swiss id whose
+  number has fewer than four digits (`ch:1:sloid:10`, Basel SBB) gives no code in the shared parser.
+- The stations of an extract are rail stations: a junction is never a tram or bus stop.
+- A stitched journey is two searches joined after the fact. A single session, when it fits in
+  memory, always gives better connections at the border.
+
 ## 5. First target: France + Switzerland in one session
 
 Steps 1 to 4 are enough. Steps 5 and 6 are for what comes after.

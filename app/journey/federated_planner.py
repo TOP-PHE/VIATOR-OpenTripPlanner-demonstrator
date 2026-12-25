@@ -75,6 +75,26 @@ def served_uics(stops: list[tuple[str | None, float | None, float | None]]) -> s
     return out
 
 
+def served_positions(
+    stops: list[tuple[str | None, float | None, float | None]],
+) -> dict[str, tuple[float, float]]:
+    """The position of each UIC-keyed stop of `(stop_id, lat, lon)` rows that
+    has one: the first usable position seen for a code. A row without a
+    parseable UIC, or whose position is missing, not finite, out of range or
+    the 0,0 of an unset field, gives nothing."""
+    out: dict[str, tuple[float, float]] = {}
+    for stop_id, lat, lon in stops:
+        uic = _uic_from_stop_id(stop_id)
+        if not uic or uic in out or lat is None or lon is None:
+            continue
+        if not (math.isfinite(lat) and math.isfinite(lon)):
+            continue
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or (lat == 0.0 and lon == 0.0):
+            continue
+        out[uic] = (lat, lon)
+    return out
+
+
 def connection_hubs(served_a: set[str], served_b: set[str]) -> set[str]:
     """The connection hubs between two sessions = the stations both serve (UIC)."""
     return served_a & served_b
@@ -288,17 +308,95 @@ def _read_stop_ids(gtfs_dir: Path) -> list[str]:
     return out
 
 
+# A stop extract (app/station_extract.py) lists the rail stations of one feed,
+# GTFS or NeTEx: `stop_key`, `lat`, `lon` among its columns. At most this many
+# rows of one file are read (the extractor itself keeps 200,000).
+_EXTRACT_ROWS_MAX = 250_000
+_EXTRACT_POSITIONS_CACHE: dict[str, dict[str, tuple[float, float]]] = {}
+
+
+def _number(text: str | None) -> float | None:
+    try:
+        return float(text) if text else None
+    except ValueError:
+        return None
+
+
+def _read_extract_stops(extracts_dir: Path) -> list[tuple[str | None, float | None, float | None]]:
+    """`(stop_key, lat, lon)` of every station in a session's cached stop
+    extracts (`inbox/<sid>/_extracts/*.csv.gz`), best-effort.
+
+    This is what lets a NeTEx feed take part: its stations are in no
+    `stops.txt`, but the extract made for the station module lists them, with
+    their positions. Stdlib only, like `_read_stop_ids`; a file that cannot be
+    read, or that is not an extract, gives nothing.
+    """
+    import csv
+    import gzip
+
+    out: list[tuple[str | None, float | None, float | None]] = []
+    if not extracts_dir.exists():
+        return out
+    for path in sorted(extracts_dir.glob("*.csv.gz")):
+        try:
+            with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
+                for count, row in enumerate(csv.DictReader(fh)):
+                    if count >= _EXTRACT_ROWS_MAX:
+                        break
+                    key = row.get("stop_key")
+                    if key:
+                        out.append((key, _number(row.get("lat")), _number(row.get("lon"))))
+        except (OSError, EOFError, UnicodeDecodeError, csv.Error):
+            continue
+    return out
+
+
 def _session_served_uics(session: SessionRow) -> set[str]:
-    """Served-UIC set for a session, read from its staged GTFS (cached)."""
+    """Served-UIC set for a session (cached): the stops of its staged GTFS and
+    the stations of its stop extracts, which cover its NeTEx feeds too. The
+    extracts' positions are kept beside it (`_extract_positions`)."""
     cached = _SERVED_UICS_CACHE.get(session.id)
     if cached is not None:
         return cached
     from ..settings import settings
 
-    gtfs_dir = Path(str(settings.inbox_dir)) / session.id / "gtfs"
-    uics = served_uics([(sid, None, None) for sid in _read_stop_ids(gtfs_dir)])
+    inbox = Path(str(settings.inbox_dir)) / session.id
+    extract_stops = _read_extract_stops(inbox / "_extracts")
+    uics = served_uics([(sid, None, None) for sid in _read_stop_ids(inbox / "gtfs")])
+    uics |= served_uics(extract_stops)
+    _EXTRACT_POSITIONS_CACHE[session.id] = served_positions(extract_stops)
     _SERVED_UICS_CACHE[session.id] = uics
     return uics
+
+
+def _extract_positions(sessions: list[SessionRow]) -> dict[str, tuple[float, float]]:
+    """A position per UIC from the sessions' stop extracts (read with the
+    served sets): the first session, in the given order, that places a code."""
+    out: dict[str, tuple[float, float]] = {}
+    for session in sessions:
+        for uic, position in _EXTRACT_POSITIONS_CACHE.get(session.id, {}).items():
+            out.setdefault(uic, position)
+    return out
+
+
+def _fill_positions_from_extracts(
+    coords: dict[str, tuple[float, float]], wanted: set[str], sessions: list[SessionRow]
+) -> int:
+    """Give each wanted code still missing from `coords` the position a
+    session's own feed states for it. `master_stations` and the request's
+    position come first, so a code they place is planned exactly as before; a
+    hub only the feeds know (no Trainline row) could not be used at all
+    without this. Returns how many codes were placed."""
+    missing = wanted - coords.keys()
+    if not missing:
+        return 0
+    known = _extract_positions(sessions)
+    placed = 0
+    for uic in sorted(missing):
+        if uic in known:
+            coords[uic] = known[uic]
+            placed += 1
+    return placed
 
 
 def _served_by_session(sessions: list[SessionRow]) -> dict[str, set[str]]:
@@ -310,8 +408,10 @@ def invalidate_served_uics_cache(session_id: str | None = None) -> None:
     """Drop the served-UIC cache (a session was rebuilt). None ⇒ drop all."""
     if session_id is None:
         _SERVED_UICS_CACHE.clear()
+        _EXTRACT_POSITIONS_CACHE.clear()
     else:
         _SERVED_UICS_CACHE.pop(session_id, None)
+        _EXTRACT_POSITIONS_CACHE.pop(session_id, None)
 
 
 # ───────────────────────────── orchestration ───────────────────────────────
@@ -573,6 +673,7 @@ async def plan_federated(
     from_request = _fill_endpoint_positions(
         coords, [(origin_uic, origin_position), (dest_uic, dest_position)]
     )
+    _fill_positions_from_extracts(coords, {origin_uic, dest_uic} | candidate_hubs, sessions)
     if origin_uic not in coords or dest_uic not in coords:
         # can't query OTP without endpoint coordinates
         _record_outcome(
