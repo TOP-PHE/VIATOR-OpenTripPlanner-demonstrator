@@ -44,6 +44,13 @@ CONFIG_SCHEMA: dict[str, FieldSpec] = {
     "FANOUT_TIMEOUT_MS": {"type": "int", "default": 10000, "min": 1000, "max": 60000},
     "FANOUT_PARTIAL_OK": {"type": "bool", "default": True},
     "STORE_RAW_RESPONSE": {"type": "bool", "default": True},
+    # ── Engines started on demand (app/engine_demand.py) ──────────────
+    # Only for sessions whose config says `engine_on_demand`. How many of
+    # their engines run at the same time (an engine a coverage run asks is
+    # kept beyond it), and how long a search of one session waits for its
+    # engine to start. nginx cuts a request at 600 s: the wait stays under.
+    "ENGINES_ON_DEMAND_MAX_RUNNING": {"type": "int", "default": 1, "min": 0, "max": 10},
+    "ENGINE_ON_DEMAND_WAIT_S": {"type": "int", "default": 300, "min": 0, "max": 540},
     # ── Journey query depth ───────────────────────────────────────────
     # How wide each engine searches per fanout call. Both OTP and MOTIS
     # accept these knobs (their fetch_plan signatures match). Defaults

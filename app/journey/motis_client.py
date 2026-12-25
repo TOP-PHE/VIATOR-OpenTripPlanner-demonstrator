@@ -87,6 +87,18 @@ async def aclose_shared_client() -> None:
         await client.aclose()
 
 
+async def gives_http_answer(url: str, *, timeout_s: float) -> bool:
+    """True when `url` gives an HTTP answer, whatever its status, on the running
+    loop's shared client. A transport error (name not resolved, connection
+    refused, no answer in time) is False. Used to ask an engine started on
+    demand whether it is up (`engine_demand.ready`), MOTIS or OTP."""
+    try:
+        await _shared_client().get(url, headers=_HEADERS, timeout=timeout_s)
+    except httpx.TransportError:
+        return False
+    return True
+
+
 def _base_url_for(session_id: str, base_url: str | None) -> str:
     """`base_url` overrides; default mirrors OTP's per-session DNS convention.
 

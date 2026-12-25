@@ -481,6 +481,15 @@
               the job log says how long each took, how much memory it held and which one a failed
               build stopped in. Same result; a little slower. Saved at once.</span>
             </label>
+            {# The engine started on demand (config `engine_on_demand`, app/engine_demand.py).
+               Saved at once. #}
+            <label class="hint" style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
+              <input type="checkbox" data-role="engine-on-demand" data-sid="{{ s.id }}"{% if s.config and s.config.get('engine_on_demand') is sameas true %} checked{% endif %}>
+              <span><strong>Start the engine on demand</strong> — the engine is stopped while the
+              session is not used, so it holds no memory. A search of this session alone, or a
+              coverage run, starts it (minutes for a large session) and stops the on-demand engine
+              used least recently. A search over all sessions does not start it. Saved at once.</span>
+            </label>
             {# The session's own MOTIS settings (config `motis_import`, app/motis_config.py).
                A box shows the session's choice, else what MOTIS writes itself. Saved at once. #}
             {% set mi = (s.config.get('motis_import') if s.config else none) or {} %}
@@ -3345,6 +3354,41 @@ async function saveStagedBuild(box) {
 
 document.querySelectorAll('input[data-role="staged-build"]').forEach(box => {
   box.addEventListener('change', () => saveStagedBuild(box));
+});
+
+// ─── The engine started on demand ───────────────────────────────────
+// config.engine_on_demand, saved at once (PATCH of the session's config).
+async function saveEngineOnDemand(box) {
+  const sid = box.dataset.sid;
+  const on = box.checked;
+  const row = document.querySelector(`tr[data-sid="${sid}"]`);
+  const cfg = { ...JSON.parse(row?.dataset.config || '{}') };
+  if (on) cfg.engine_on_demand = true;
+  else delete cfg.engine_on_demand;
+  box.disabled = true;
+  try {
+    const r = await fetch(`/api/sessions/${sid}`, {
+      method: 'PATCH', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({config: cfg}),
+    });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      box.checked = !on;
+      showToast('error', (body.detail && body.detail.message) || body.detail || `Failed (${r.status})`);
+      return;
+    }
+    if (row) row.dataset.config = JSON.stringify(body.config);
+    forgetSessionList();
+    showToast('success', on
+      ? `The engine of ${sid} now starts on demand; it is stopped until its next use`
+      : `The engine of ${sid} runs all the time again; it starts within seconds`);
+  } finally {
+    box.disabled = false;
+  }
+}
+
+document.querySelectorAll('input[data-role="engine-on-demand"]').forEach(box => {
+  box.addEventListener('change', () => saveEngineOnDemand(box));
 });
 
 // ─── The session's own MOTIS settings ───────────────────────────────

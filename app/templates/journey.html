@@ -1622,8 +1622,11 @@ function renderSideBySideGrid(payload, viatorCardsHtml) {
 // loaded timetable (loaded: … UTC)") instead of a bare "error" / "no_route".
 // `detail` is a fixed sentence built by the server, never the engine's text;
 // it is escaped all the same, like every field of the strip.
+// An engine started on demand that gave no answer ("engine_not_ready") says so
+// the same way.
 function _execStatusText(e) {
-  return e.reason === 'outside_timetable' && e.detail ? e.detail : e.status;
+  const told = e.reason === 'outside_timetable' || e.reason === 'engine_not_ready';
+  return told && e.detail ? e.detail : e.status;
 }
 
 function _noResultsHtml(payload) {

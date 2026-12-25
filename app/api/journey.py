@@ -17,12 +17,13 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
-from .. import concurrency, config_service, station_module
+from .. import concurrency, config_service, engine_demand, station_module
 from ..db import get_db
 from ..db_steps import db_step
 from ..journey import (
     hafas_client,
     matching,
+    motis_client,
     ojp_client,
     planner_dispatch,
     recorder,
@@ -180,8 +181,16 @@ async def _query_session(
     *,
     num_itineraries: int,
     search_window_seconds: int,
+    start_engine: bool = True,
+    engine_wait_s: float = 0.0,
 ) -> _QueryResult:
     """Returns (status, raw, journeys, response_ms, outside_timetable).
+
+    A session whose engine is started on demand (`engine_demand`) is first
+    asked whether it is up: with `start_engine` its use is recorded, which makes
+    the worker start it, and the answer is awaited `engine_wait_s`; without
+    (a fan-out over several sessions) a stopped engine is left stopped. No
+    answer: status "error" with the reason in the fifth place.
 
     `outside_timetable` is set when the engine refused the date because its
     loaded timetable does not cover it (#338): MOTIS with an HTTP 400 (status
@@ -195,6 +204,9 @@ async def _query_session(
     signature) so the comparison view can show the same time window on each side.
     """
     start = time.monotonic()
+    not_ready = await _engine_not_ready(session, start=start_engine, wait_s=engine_wait_s)
+    if not_ready is not None:
+        return "error", {}, [], _elapsed_ms(start), not_ready
     try:
         _when_kind, when = _resolve_when(body)
         raw, trips = await planner_dispatch.get_planner(session).fetch_journeys(
@@ -221,6 +233,26 @@ async def _query_session(
         return "error", {}, [], _elapsed_ms(start), refusal
     except httpx.HTTPError:
         return "error", {}, [], _elapsed_ms(start), None
+
+
+async def _engine_probe(url: str) -> bool:
+    return await motis_client.gives_http_answer(url, timeout_s=engine_demand.PROBE_TIMEOUT_S)
+
+
+async def _engine_not_ready(
+    session: SessionRow, *, start: bool, wait_s: float
+) -> engine_demand.NotReady | None:
+    """None when the session's engine can be asked: always for a session whose
+    engine runs all the time (nothing is done), else `engine_demand.ready`."""
+    if not engine_demand.wants_on_demand(session.config):
+        return None
+    return await engine_demand.ready(
+        session.id,
+        planner_dispatch.get_planner(session).health_url(session.id),
+        wait_s=wait_s,
+        probe=_engine_probe,
+        start=start,
+    )
 
 
 def _elapsed_ms(start: float) -> int:
@@ -398,12 +430,15 @@ async def _query_hafas_reference(
         }
 
 
-def _refusal_fields(refusal: timetable_window.OutsideTimetable | None) -> dict[str, Any]:
+def _refusal_fields(refusal: _Refusal | None) -> dict[str, Any]:
     """The fields an execution gets when its engine refused the date (#338):
     `reason`, a fixed `detail` sentence, and the loaded `timetable_window`
-    when the engine named it. Nothing of the engine's own text."""
+    when the engine named it. Nothing of the engine's own text. An engine
+    started on demand that gave no answer has its own reason and sentence."""
     if refusal is None:
         return {}
+    if isinstance(refusal, engine_demand.NotReady):
+        return {"reason": engine_demand.NOT_READY, "detail": refusal.detail()}
     fields: dict[str, Any] = {
         "reason": timetable_window.OUTSIDE_TIMETABLE,
         "detail": refusal.detail(),
@@ -899,6 +934,10 @@ async def fanout(
                         timeout_ms,
                         num_itineraries=num_itineraries,
                         search_window_seconds=search_window_seconds,
+                        # Several sessions: a stopped on-demand engine stays stopped
+                        # (each search would otherwise stop one to start the next).
+                        start_engine=len(sessions) == 1,
+                        engine_wait_s=float(cfg["ENGINE_ON_DEMAND_WAIT_S"]),
                     )
                     for s in sessions
                 ]
@@ -1065,10 +1104,12 @@ def _reload_sessions(db: DbSession, sessions: list[SessionRow]) -> None:
         db.refresh(session)
 
 
-# (status, raw engine answer, canonical journeys, response ms, outside-timetable refusal)
-_QueryResult = tuple[
-    str, dict[str, Any], list[CanonicalJourney], int, timetable_window.OutsideTimetable | None
-]
+# Why an engine gave no journeys, when VIATOR can say it: the date is outside its
+# timetable, or the engine (started on demand) did not answer.
+_Refusal = timetable_window.OutsideTimetable | engine_demand.NotReady
+
+# (status, raw engine answer, canonical journeys, response ms, the refusal)
+_QueryResult = tuple[str, dict[str, Any], list[CanonicalJourney], int, _Refusal | None]
 
 
 def _fanout_sessions(db: DbSession, engine: str | None) -> tuple[dict[str, Any], list[SessionRow]]:
@@ -1314,6 +1355,7 @@ async def plan(
                 int(cfg["JOURNEY_TIMEOUT_MS"]),
                 num_itineraries=int(cfg["OTP_NUM_ITINERARIES"]),
                 search_window_seconds=int(cfg["OTP_SEARCH_WINDOW_SECONDS"]),
+                engine_wait_s=float(cfg["ENGINE_ON_DEMAND_WAIT_S"]),
             )
     except concurrency.ConcurrencyExceeded as exc:
         raise HTTPException(503, str(exc), headers={"Retry-After": "5"}) from exc
