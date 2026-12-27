@@ -176,3 +176,48 @@ def test_the_build_reads_the_original_when_the_copy_fails(
         "/inbox/eu19/gtfs/renfe-cerc.zip"
     )
     assert notes == ["gtfs for MOTIS: renfe-cerc.zip not rewritten (failed), original used"]
+
+
+# TDG81648 (2026-12-26): a GTFS-Flex feed whose locations.geojson starts with a
+# byte order mark. MOTIS: `syntax error [boost.json:1 ...]`, the import stops.
+FLEX_JSON = b'{\r\n  "type": "FeatureCollection",\r\n  "features": []\r\n}'
+FLEX = {
+    "stops.txt": "stop_id,stop_name\ns1,Gare\n",
+    "locations.geojson": b"\xef\xbb\xbf" + FLEX_JSON,
+}
+
+
+def test_a_geojson_loses_its_byte_order_mark(tmp_path: Path) -> None:
+    src = _zip(tmp_path / "flex.zip", FLEX)
+    dest = tmp_path / "out" / "flex.zip"
+    dest.parent.mkdir()
+
+    stats = gc.clean_zip(src, dest)
+
+    assert stats is not None
+    assert stats.unmarked == ["locations.geojson"]
+    assert stats.summary() == "byte order mark removed from locations.geojson"
+    with zipfile.ZipFile(dest) as z:
+        assert z.read("locations.geojson") == FLEX_JSON
+        assert z.read("stops.txt") == FLEX["stops.txt"].encode()
+
+
+def test_a_geojson_without_a_mark_is_not_copied(tmp_path: Path) -> None:
+    src = _zip(tmp_path / "flex.zip", {**FLEX, "locations.geojson": FLEX_JSON})
+    dest = tmp_path / "flex-out.zip"
+
+    assert gc.clean_zip(src, dest) is None
+    assert not dest.exists()
+
+
+def test_padding_and_a_mark_are_both_repaired(tmp_path: Path) -> None:
+    src = _zip(tmp_path / "both.zip", {**RENFE, "locations.geojson": FLEX["locations.geojson"]})
+    dest = tmp_path / "both-out.zip"
+
+    stats = gc.clean_zip(src, dest)
+
+    assert stats is not None
+    assert stats.members
+    assert stats.summary().endswith("; byte order mark removed from locations.geojson")
+    with zipfile.ZipFile(dest) as z:
+        assert z.read("locations.geojson") == FLEX_JSON
