@@ -191,6 +191,15 @@ stage is reported by name. Restarting from the failed stage depends on the test 
   `docker stats` every 5 s) and names the stage a failed build stopped in.
 - `run_build_motis` stays in `app/worker.py`: only the import step calls the new module. The
   memory cap (`MOTIS_BUILD_MEM_LIMIT`) and max-memory mode apply to each stage's container.
+- A feed MOTIS refuses no longer stops the build (`app/motis_refused.py`, 2026-12-27). MOTIS ends
+  its whole import on the first file it cannot load and names it; the first France + Switzerland
+  build stopped three times on one feed out of 489. The build now removes the named dataset from
+  its config.yml and runs the import again, from the stage that failed when in stages (the streets
+  are not redone), up to 25 feeds. Each feed left out has a line in the job log with MOTIS's
+  reason, and the log ends with their list. The feed stays in the session: the next build tries it
+  again, so each rebuild pays for finding it again.
+- Measured on the server, France + Switzerland, 27 Dec 2026: stage `osr` 4 min 43 s to 6 min 33 s,
+  13.3 to 14.8 GiB held at most.
 
 Not done:
 
