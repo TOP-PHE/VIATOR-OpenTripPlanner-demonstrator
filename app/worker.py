@@ -47,6 +47,7 @@ from . import (
     memory_caps,
     motis_build,
     motis_config,
+    motis_refused,
     motis_timezones,
     netex_calendar,
     refresh_progress,
@@ -2039,22 +2040,14 @@ def run_build_motis(
         ]
         staged = _motis_staged_build(sid)
         log.info("session %s MOTIS build: /motis import%s", sid, " (in stages)" if staged else "")
-        stage_notes: list[str] = []
-        import_proc: Any
-        if staged:
-            # One container per import task (app/motis_build.py): the job's log
-            # then says what each task cost and which one a failure stopped in.
-            import_proc = motis_build.run_staged(
-                import_cmd, run=_run_motis_stage, container_name=container_name
-            )
-            stage_notes = import_proc.lines()
-        else:
-            import_proc = subprocess.run(  # noqa: S603
-                import_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+        # A feed MOTIS refuses is left out and the import run again
+        # (app/motis_refused.py): one bad feed no longer stops the build.
+        import_proc, refused_notes = motis_refused.run_leaving_out_refused(
+            _MotisImport(import_cmd, staged=staged, container_name=container_name),
+            config_yml,
+            error_of=lambda stdout: _split_motis_error(stdout)[1],
+        )
+        stage_notes: list[str] = import_proc.lines() if staged else []
         motis_stdout, motis_error = _split_motis_error(import_proc.stdout or "")
         output = (
             # Records which engine built this graph. Under the old `:latest` the
@@ -2088,6 +2081,7 @@ def run_build_motis(
                 + setting_notes
                 + motis_timezones.import_error_lines(staging / "logs" / "tt.txt")
                 + stage_notes
+                + refused_notes
             )
         )
 
@@ -2190,6 +2184,41 @@ _MOTIS_COPIES = {
         "gtfs",
     ),
 }
+
+
+class _MotisImport:
+    """One run of the import, called again after a refused feed was left out.
+
+    In stages (one container per import task, app/motis_build.py: the job's
+    log then says what each task cost and which one a failure stopped in), a
+    later run starts at the stage that failed, and the result keeps the stages
+    done before it, so their time and memory stay in the log."""
+
+    def __init__(self, import_cmd: list[str], *, staged: bool, container_name: str | None):
+        self._cmd = import_cmd
+        self._staged = staged
+        self._container_name = container_name
+        self._done: list[motis_build.StageResult] = []
+        self._stages: tuple[str, ...] = motis_build.STAGES
+
+    def __call__(self) -> Any:
+        if not self._staged:
+            return subprocess.run(  # noqa: S603
+                self._cmd, capture_output=True, text=True, check=False
+            )
+        result = motis_build.run_staged(
+            self._cmd,
+            run=_run_motis_stage,
+            container_name=self._container_name,
+            stages=self._stages,
+        )
+        failed = result.failed_stage
+        finished = [s for s in result.stages if s.outcome != "failed"]
+        result.stages = self._done + result.stages
+        if failed in self._stages:
+            self._done = self._done + finished
+            self._stages = self._stages[self._stages.index(failed) :]
+        return result
 
 
 def _run_motis_stage(cmd: list[str], **kwargs: Any) -> Any:
