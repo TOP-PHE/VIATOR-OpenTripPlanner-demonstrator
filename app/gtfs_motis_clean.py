@@ -21,6 +21,13 @@ reader refuses the mark with `syntax error [boost.json:1 ...]` and the whole
 import stops on that one feed. The copy holds the member without its mark,
 every other byte as published.
 
+A zip that keeps its GTFS files in one folder (`bacs_alm_gtfs/stops.txt`,
+TDG84018, measured 2026-12-27) is the third: MOTIS looks for them at the
+zip's root, finds no loader for the file and stops the whole import (`no
+loader for … found`). The copy holds that folder's files at the root. Only
+when the zip has exactly one `stops.txt`, not at the root, and no two files
+would then share a name: a zip of several feeds is left as published.
+
 Only the MOTIS build uses the copy (`worker._motis_timetable_path`); the
 inbox keeps the published file, which OTP reads as it is.
 """
@@ -37,13 +44,14 @@ from pathlib import Path
 from typing import IO
 
 # Bumped whenever the output changes, so cached copies are redone.
-CLEANER_VERSION = 2
+CLEANER_VERSION = 3
 
 _CHUNK = 8 * 1024 * 1024
 _PROBE_ROWS = 20
 _BLANKS = " \t"
 _BOM = b"\xef\xbb\xbf"
 _JSON_SUFFIXES = (".geojson", ".json")
+_STOPS = "stops.txt"
 
 
 @dataclass
@@ -52,6 +60,7 @@ class CleanStats:
     fields: int = 0  # fields that lost spaces
     failed: list[str] = field(default_factory=list)  # padded, left as published
     unmarked: list[str] = field(default_factory=list)  # JSON members that lost their BOM
+    folder: str = ""  # the folder whose files went to the root
 
     def summary(self) -> str:
         parts = []
@@ -63,6 +72,8 @@ class CleanStats:
             parts.append(text)
         if self.unmarked:
             parts.append(f"byte order mark removed from {', '.join(self.unmarked[:4])}")
+        if self.folder:
+            parts.append(f"files moved out of the folder {self.folder}")
         return "; ".join(parts)
 
 
@@ -93,6 +104,23 @@ def _has_bom(zin: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
         return raw.read(len(_BOM)) == _BOM
 
 
+def _gtfs_folder(zin: zipfile.ZipFile) -> str:
+    """The folder (`name/`) holding the zip's only `stops.txt`, "" when it is
+    at the root, when there are several, or when moving the folder's files to
+    the root would give two members one name."""
+    names = [info.filename for info in zin.infolist() if not info.is_dir()]
+    found = [n for n in names if n.lower() == _STOPS or n.lower().endswith("/" + _STOPS)]
+    if len(found) != 1 or "/" not in found[0]:
+        return ""
+    folder = found[0][: -len(_STOPS)]
+    moved = [_out_name(n, folder) for n in names]
+    return folder if len(set(moved)) == len(moved) else ""
+
+
+def _out_name(name: str, folder: str) -> str:
+    return name[len(folder) :] if folder and name.startswith(folder) else name
+
+
 def _trim(zin: zipfile.ZipFile, info: zipfile.ZipInfo, out: IO[bytes]) -> int:
     """Write the member to `out` with every field trimmed; how many changed.
     Raises csv.Error on a member the csv module cannot read."""
@@ -114,8 +142,8 @@ def _trim(zin: zipfile.ZipFile, info: zipfile.ZipInfo, out: IO[bytes]) -> int:
 def clean_zip(src: Path, dest: Path) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
     trimmed. Returns None — and leaves `dest` absent — when no member is
-    padded (or none could be trimmed) and no JSON member starts with a byte
-    order mark."""
+    padded (or none could be trimmed), no JSON member starts with a byte
+    order mark and the GTFS files are at the zip's root."""
     with zipfile.ZipFile(src) as zin:
         padded = {
             info.filename
@@ -127,19 +155,23 @@ def clean_zip(src: Path, dest: Path) -> CleanStats | None:
             for info in zin.infolist()
             if info.filename.lower().endswith(_JSON_SUFFIXES) and _has_bom(zin, info)
         }
-        if not padded and not marked:
+        folder = _gtfs_folder(zin)
+        if not padded and not marked and not folder:
             return None
-        stats = CleanStats(unmarked=sorted(marked))
+        stats = CleanStats(unmarked=sorted(marked), folder=folder)
         tmp = dest.with_name(dest.name + ".part")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in zin.infolist():
-                if info.filename in padded and _trimmed(zin, zout, info, stats, dest.parent):
+                if folder and info.is_dir() and folder.startswith(info.filename):
+                    continue  # the folder itself: its files are at the root now
+                name = _out_name(info.filename, folder)
+                if info.filename in padded and _trimmed(zin, zout, info, name, stats, dest.parent):
                     continue
-                with zin.open(info) as raw, zout.open(info.filename, "w", force_zip64=True) as fout:
+                with zin.open(info) as raw, zout.open(name, "w", force_zip64=True) as fout:
                     if info.filename in marked:
                         raw.read(len(_BOM))
                     shutil.copyfileobj(raw, fout, _CHUNK)
-    if not stats.members and not stats.unmarked:
+    if not stats.members and not stats.unmarked and not stats.folder:
         tmp.unlink(missing_ok=True)
         return None
     tmp.replace(dest)
@@ -150,10 +182,11 @@ def _trimmed(
     zin: zipfile.ZipFile,
     zout: zipfile.ZipFile,
     info: zipfile.ZipInfo,
+    name: str,
     stats: CleanStats,
     work: Path,
 ) -> bool:
-    """Write the member trimmed; False, writing nothing, when the csv module
+    """Write the member trimmed, as `name`; False, writing nothing, when the csv module
     cannot read it (e.g. a field over its size limit): it is then copied as
     published. Trimmed into a temporary file first, so a failure halfway
     leaves no half member in the copy."""
@@ -164,7 +197,7 @@ def _trimmed(
             stats.failed.append(info.filename)
             return False
         spool.seek(0)
-        with zout.open(info.filename, "w", force_zip64=True) as fout:
+        with zout.open(name, "w", force_zip64=True) as fout:
             shutil.copyfileobj(spool, fout, _CHUNK)
     stats.fields += changed
     stats.members.append(info.filename)
