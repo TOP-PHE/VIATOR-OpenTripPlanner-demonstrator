@@ -193,3 +193,58 @@ def test_many_messages_are_capped_and_cleaned(tmp_path: Path) -> None:
     assert "\x07" not in long_line
     assert long_line.endswith("…")
     assert not any("no time zone" in line for line in out)
+
+
+# ── GTFS feeds (TDG83846, 2026-12-27: `[VERIFY FAIL] timezone not set`) ──
+
+
+def test_gtfs_providers_with_a_known_country_get_a_zone_under_their_own_key() -> None:
+    zones = mt.gtfs_dataset_timezones(
+        [
+            _provider("TDG83846", "gtfs", "FR"),
+            _provider("SBB", "gtfs", "CH"),
+            _provider("OBB", "netex_epip", "AT"),
+            _provider("NOWHERE", "gtfs", None),
+            _provider("X", "gtfs", "ZZ"),
+        ]
+    )
+    assert zones == {"gtfs/tdg83846.zip": "Europe/Paris", "gtfs/sbb.zip": "Europe/Zurich"}
+
+
+def test_a_gtfs_dataset_gets_its_zone_and_one_note_for_all(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(
+        _config(
+            ("tdg83846", "/graphs/motis/fr-ch/_gtfs/tdg83846.zip"),
+            ("sbb", "/inbox/fr-ch/gtfs/sbb.zip"),
+            ("big", "/graphs/motis/fr-ch/_zipindex/gtfs/big.zip"),
+            ("nowhere", "/inbox/fr-ch/gtfs/nowhere.zip"),
+            # A NeTEx slot of the same file name keeps its own zone.
+            ("sbbn", "/inbox/fr-ch/netex/sbb.zip"),
+        ),
+        encoding="utf-8",
+    )
+    notes = mt.set_default_timezones(
+        cfg,
+        {
+            "gtfs/tdg83846.zip": "Europe/Paris",
+            "gtfs/sbb.zip": "Europe/Zurich",
+            "gtfs/big.zip": "Europe/Paris",
+            "sbb.zip": "Europe/Vienna",
+        },
+    )
+    text = cfg.read_text(encoding="utf-8")
+    assert "/_gtfs/tdg83846.zip\n      default_timezone: Europe/Paris\n" in text
+    assert "/gtfs/sbb.zip\n      default_timezone: Europe/Zurich\n" in text
+    assert "/_zipindex/gtfs/big.zip\n      default_timezone: Europe/Paris\n" in text
+    assert "/gtfs/nowhere.zip\n      extend_calendar" in text
+    assert "/netex/sbb.zip\n      default_timezone: Europe/Vienna\n" in text
+    assert notes == [
+        "motis time zone: sbb.zip → Europe/Vienna, for its files that declare none "
+        "(from the provider's country)",
+        "motis time zone: 3 GTFS feeds get their provider's country zone, "
+        "for an agency that states none",
+    ]
+    # A second pass changes nothing.
+    mt.set_default_timezones(cfg, {"gtfs/sbb.zip": "Europe/Zurich"})
+    assert cfg.read_text(encoding="utf-8").count("Europe/Zurich") == 1
