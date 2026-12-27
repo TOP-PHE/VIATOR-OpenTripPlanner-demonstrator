@@ -15,6 +15,12 @@ for byte, and a zip with no padded member is not copied at all (None). The
 csv module reads and writes the rows, so quoted fields keep their commas and
 quotes; bytes that are not UTF-8 pass through unchanged (surrogateescape).
 
+A GTFS-Flex `locations.geojson` that starts with a UTF-8 byte order mark is
+the other defect repaired (TDG81648, measured 2026-12-26): MOTIS's JSON
+reader refuses the mark with `syntax error [boost.json:1 ...]` and the whole
+import stops on that one feed. The copy holds the member without its mark,
+every other byte as published.
+
 Only the MOTIS build uses the copy (`worker._motis_timetable_path`); the
 inbox keeps the published file, which OTP reads as it is.
 """
@@ -31,11 +37,13 @@ from pathlib import Path
 from typing import IO
 
 # Bumped whenever the output changes, so cached copies are redone.
-CLEANER_VERSION = 1
+CLEANER_VERSION = 2
 
 _CHUNK = 8 * 1024 * 1024
 _PROBE_ROWS = 20
 _BLANKS = " \t"
+_BOM = b"\xef\xbb\xbf"
+_JSON_SUFFIXES = (".geojson", ".json")
 
 
 @dataclass
@@ -43,13 +51,19 @@ class CleanStats:
     members: list[str] = field(default_factory=list)  # members trimmed
     fields: int = 0  # fields that lost spaces
     failed: list[str] = field(default_factory=list)  # padded, left as published
+    unmarked: list[str] = field(default_factory=list)  # JSON members that lost their BOM
 
     def summary(self) -> str:
-        names = ", ".join(self.members[:4]) + (", ..." if len(self.members) > 4 else "")
-        text = f"{self.fields} padded fields trimmed in {len(self.members)} files ({names})"
-        if self.failed:
-            text += f"; {len(self.failed)} left as published ({', '.join(self.failed[:4])})"
-        return text
+        parts = []
+        if self.members or self.failed:
+            names = ", ".join(self.members[:4]) + (", ..." if len(self.members) > 4 else "")
+            text = f"{self.fields} padded fields trimmed in {len(self.members)} files ({names})"
+            if self.failed:
+                text += f"; {len(self.failed)} left as published ({', '.join(self.failed[:4])})"
+            parts.append(text)
+        if self.unmarked:
+            parts.append(f"byte order mark removed from {', '.join(self.unmarked[:4])}")
+        return "; ".join(parts)
 
 
 def _text(raw: IO[bytes]) -> io.TextIOWrapper:
@@ -74,6 +88,11 @@ def _is_padded(zin: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
     return False
 
 
+def _has_bom(zin: zipfile.ZipFile, info: zipfile.ZipInfo) -> bool:
+    with zin.open(info) as raw:
+        return raw.read(len(_BOM)) == _BOM
+
+
 def _trim(zin: zipfile.ZipFile, info: zipfile.ZipInfo, out: IO[bytes]) -> int:
     """Write the member to `out` with every field trimmed; how many changed.
     Raises csv.Error on a member the csv module cannot read."""
@@ -95,24 +114,32 @@ def _trim(zin: zipfile.ZipFile, info: zipfile.ZipInfo, out: IO[bytes]) -> int:
 def clean_zip(src: Path, dest: Path) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
     trimmed. Returns None — and leaves `dest` absent — when no member is
-    padded (or none could be trimmed)."""
+    padded (or none could be trimmed) and no JSON member starts with a byte
+    order mark."""
     with zipfile.ZipFile(src) as zin:
         padded = {
             info.filename
             for info in zin.infolist()
             if info.filename.lower().endswith(".txt") and _is_padded(zin, info)
         }
-        if not padded:
+        marked = {
+            info.filename
+            for info in zin.infolist()
+            if info.filename.lower().endswith(_JSON_SUFFIXES) and _has_bom(zin, info)
+        }
+        if not padded and not marked:
             return None
-        stats = CleanStats()
+        stats = CleanStats(unmarked=sorted(marked))
         tmp = dest.with_name(dest.name + ".part")
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in zin.infolist():
                 if info.filename in padded and _trimmed(zin, zout, info, stats, dest.parent):
                     continue
                 with zin.open(info) as raw, zout.open(info.filename, "w", force_zip64=True) as fout:
+                    if info.filename in marked:
+                        raw.read(len(_BOM))
                     shutil.copyfileobj(raw, fout, _CHUNK)
-    if not stats.members:
+    if not stats.members and not stats.unmarked:
         tmp.unlink(missing_ok=True)
         return None
     tmp.replace(dest)
