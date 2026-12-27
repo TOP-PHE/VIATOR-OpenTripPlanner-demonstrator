@@ -2006,7 +2006,8 @@ def run_build_motis(
             )
         _strip_tiles_block(config_yml)
         # A NeTEx file declaring no time zone is dropped whole by MOTIS unless
-        # its dataset has a default_timezone (app/motis_timezones.py).
+        # its dataset has a default_timezone; a GTFS agency stating none stops
+        # the whole import (app/motis_timezones.py).
         try:
             tz_notes = motis_timezones.set_default_timezones(
                 config_yml, _motis_dataset_timezones(sid)
@@ -2225,13 +2226,18 @@ def _motis_import_settings(session_id: str) -> dict[str, bool]:
 
 def _motis_dataset_timezones(session_id: str) -> dict[str, str]:
     """`{inbox file name: zone}` of the session's NeTEx providers with a
-    country (`motis_timezones.dataset_timezones`). Never fails the build: a
+    country (`motis_timezones.dataset_timezones`), and `{"gtfs/<file>": zone}`
+    of its GTFS ones (`gtfs_dataset_timezones`). Never fails the build: a
     database or config error gives none, the behaviour before."""
     try:
         with SessionLocal() as db:
             row = db.get(SessionRow, session_id)
             config = dict(row.config) if row is not None and row.config else {}
-        return motis_timezones.dataset_timezones(ingestion.normalize_providers(config))
+        providers = ingestion.normalize_providers(config)
+        return {
+            **motis_timezones.dataset_timezones(providers),
+            **motis_timezones.gtfs_dataset_timezones(providers),
+        }
     except Exception as exc:
         log.warning("MOTIS dataset time zones not read for %s (%s)", session_id, type(exc).__name__)
         return {}

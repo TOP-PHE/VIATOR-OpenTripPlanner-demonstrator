@@ -790,7 +790,11 @@ def test_the_zones_come_from_the_sessions_providers(monkeypatch: pytest.MonkeyPa
     row = SimpleNamespace(config={"sources": {"providers": providers}})
 
     monkeypatch.setattr(worker, "SessionLocal", lambda: _FakeDb(row))
-    assert _DATASET_TIMEZONES("eu19-transit-motis") == {"obb.zip": "Europe/Vienna"}
+    # A GTFS feed's zone has its own key: the default of an agency stating none.
+    assert _DATASET_TIMEZONES("eu19-transit-motis") == {
+        "obb.zip": "Europe/Vienna",
+        "gtfs/sncf.zip": "Europe/Paris",
+    }
     monkeypatch.setattr(worker, "SessionLocal", lambda: _FakeDb(None))
     assert _DATASET_TIMEZONES("gone") == {}
 
