@@ -254,7 +254,8 @@ def test_a_folder_of_padded_files_is_moved_and_trimmed(tmp_path: Path) -> None:
 
     stats = gc.clean_zip(src, dest)
 
-    assert stats is not None and stats.folder == "feed/"
+    assert stats is not None
+    assert stats.folder == "feed/"
     assert "feed/stops.txt" in stats.members
     with zipfile.ZipFile(dest) as z:
         assert "stops.txt" in z.namelist()
