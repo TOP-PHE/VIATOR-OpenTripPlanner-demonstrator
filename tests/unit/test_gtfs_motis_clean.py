@@ -221,3 +221,62 @@ def test_padding_and_a_mark_are_both_repaired(tmp_path: Path) -> None:
     assert stats.summary().endswith("; byte order mark removed from locations.geojson")
     with zipfile.ZipFile(dest) as z:
         assert z.read("locations.geojson") == FLEX_JSON
+
+
+# TDG84018 (2026-12-27): the GTFS files are in a folder of the zip. MOTIS:
+# `no loader for … found`, the import stops.
+FOLDER = {
+    "bacs_alm_gtfs/": b"",
+    "bacs_alm_gtfs/agency.txt": "agency_id,agency_name\n1,Bacs\n",
+    "bacs_alm_gtfs/stops.txt": "stop_id,stop_name\ns1,Quai\n",
+    "bacs_alm_gtfs/trips.txt": "route_id,service_id,trip_id\nr1,c1,t1\n",
+}
+
+
+def test_files_in_one_folder_go_to_the_root(tmp_path: Path) -> None:
+    src = _zip(tmp_path / "in" / "bacs.zip", FOLDER)
+    dest = tmp_path / "bacs.zip"
+
+    stats = gc.clean_zip(src, dest)
+
+    assert stats is not None
+    assert stats.summary() == "files moved out of the folder bacs_alm_gtfs/"
+    with zipfile.ZipFile(dest) as z:
+        assert sorted(z.namelist()) == ["agency.txt", "stops.txt", "trips.txt"]
+        assert z.read("stops.txt") == FOLDER["bacs_alm_gtfs/stops.txt"].encode()
+
+
+def test_a_folder_of_padded_files_is_moved_and_trimmed(tmp_path: Path) -> None:
+    members = {f"feed/{name}": body for name, body in RENFE.items()}
+    members["feed/stops.txt"] = f"stop_id,stop_name{PAD}\ns1,Quai{PAD}\n"
+    src = _zip(tmp_path / "in" / "padded.zip", members)
+    dest = tmp_path / "padded.zip"
+
+    stats = gc.clean_zip(src, dest)
+
+    assert stats is not None and stats.folder == "feed/"
+    assert "feed/stops.txt" in stats.members
+    with zipfile.ZipFile(dest) as z:
+        assert "stops.txt" in z.namelist()
+        assert _rows(z, "stops.txt") == [{"stop_id": "s1", "stop_name": "Quai"}]
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        # Two feeds in one zip: which one is the feed is not ours to say.
+        {"a/stops.txt": "stop_id\ns1\n", "b/stops.txt": "stop_id\ns2\n"},
+        # A file of the same name already at the root.
+        {"feed/stops.txt": "stop_id\ns1\n", "feed/agency.txt": "x\n1\n", "agency.txt": "x\n2\n"},
+        # At the root already.
+        {"stops.txt": "stop_id\ns1\n", "extra/readme.txt": "hello\n"},
+    ],
+)
+def test_a_zip_that_is_not_one_folder_of_gtfs_is_not_copied(
+    tmp_path: Path, members: dict[str, str | bytes]
+) -> None:
+    src = _zip(tmp_path / "in" / "x.zip", members)
+    dest = tmp_path / "x.zip"
+
+    assert gc.clean_zip(src, dest) is None
+    assert not dest.exists()
