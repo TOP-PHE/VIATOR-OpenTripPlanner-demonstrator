@@ -185,6 +185,17 @@ def _zone_note(name: str, zone: str | None) -> str:
     )
 
 
+def _dataset_zone(path: str, zones: dict[str, str]) -> tuple[str | None, str | None]:
+    """The zone to write for the dataset at `path` (None: none), and its log
+    note: one per NeTEx dataset, none for a GTFS one (counted by the caller)."""
+    name = _netex_file(path)
+    if name is not None:
+        zone = zones.get(name)
+        return zone, _zone_note(name, zone)
+    key = _gtfs_key(path)
+    return (zones.get(key) if key is not None else None), None
+
+
 def set_default_timezones(config_yml: Path, zones: dict[str, str]) -> list[str]:
     """Write `default_timezone` into the config.yml block of each NeTEx
     dataset, and of each GTFS dataset `zones` names (`gtfs/<file>` keys);
@@ -206,18 +217,14 @@ def set_default_timezones(config_yml: Path, zones: dict[str, str]) -> list[str]:
         m = _PATH_LINE_RE.match(line.rstrip("\r\n"))
         if m is None:
             continue
-        name = _netex_file(m.group("path"))
-        gtfs_key = _gtfs_key(m.group("path")) if name is None else None
-        if name is None and gtfs_key is None:
+        zone, note = _dataset_zone(m.group("path"), zones)
+        if note is not None:
+            notes.append(note)
+        if zone is None:
             continue
-        zone = zones.get(name if name is not None else gtfs_key or "")
-        if name is not None:
-            notes.append(_zone_note(name, zone))
-        elif zone is not None:
-            gtfs_written += 1
-        if zone is not None:
-            out.append(f"{m.group('indent')}{_TZ_KEY} {zone}\n")
-            block_indent = len(m.group("indent"))
+        gtfs_written += note is None
+        out.append(f"{m.group('indent')}{_TZ_KEY} {zone}\n")
+        block_indent = len(m.group("indent"))
     if gtfs_written:
         notes.append(
             f"motis time zone: {gtfs_written} GTFS feeds get their provider's country zone, "
