@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from app import engine_demand
 from app.api import geocode as geocode_mod
 from app.api.geocode import _extract_stops, _fetch_motis_geocode, _normalize_hit
 
@@ -37,14 +39,54 @@ def test_normalize_hit_passes_a_valid_stop():
         "country_iso": "CH",
         "uic": None,
         "source": "motis",
+        "kind": "stop",
     }
 
 
-def test_normalize_hit_drops_non_stop_types():
-    """ADDRESS, PLACE, POI all get dropped — the typeahead picker
-    only knows what to do with stop coordinates."""
-    for t in ("ADDRESS", "PLACE", "POI", "ROUTE", "AREA"):
+def test_normalize_hit_drops_unknown_types():
+    """Only MOTIS's three location types are kept."""
+    for t in ("POI", "ROUTE", "AREA", None, 7):
         assert _normalize_hit({"type": t, "name": "x", "lat": 0.0, "lon": 0.0}) is None
+
+
+def test_an_address_is_kept_with_its_house_number_and_town():
+    hit = {
+        "type": "ADDRESS",
+        "name": "Hilfikerstrasse",
+        "houseNumber": "1",
+        "lat": 46.9682,
+        "lon": 7.4641,
+        "country": "CH",
+        "areas": [
+            {"name": "Bern-Mittelland", "adminLevel": 6, "matched": False},
+            {"name": "Bern", "adminLevel": 8, "matched": True, "default": True},
+        ],
+    }
+    assert _normalize_hit(hit) == {
+        "name": "Hilfikerstrasse 1, Bern",
+        "latitude": 46.9682,
+        "longitude": 7.4641,
+        "country_iso": "CH",
+        "uic": None,
+        "source": "motis",
+        "kind": "address",
+    }
+
+
+def test_a_place_gets_its_town_once():
+    place = {"type": "PLACE", "name": "Vieux Port", "lat": 46.15, "lon": -1.15}
+    town = [{"name": "La Rochelle", "adminLevel": 8, "matched": True, "default": True}]
+    assert _normalize_hit({**place, "areas": town})["name"] == "Vieux Port, La Rochelle"
+    named = {**place, "name": "Gare de La Rochelle", "areas": town}
+    assert _normalize_hit(named)["name"] == "Gare de La Rochelle"
+    assert _normalize_hit({**place, "areas": "oops"})["name"] == "Vieux Port"
+    unnamed = {**place, "areas": [{"name": 3, "default": True}]}
+    assert _normalize_hit(unnamed)["name"] == "Vieux Port"
+
+
+def test_a_stop_keeps_its_name_as_the_feed_gives_it():
+    stop = {**_STOP_BASEL, "areas": [{"name": "Basel", "adminLevel": 8, "default": True}]}
+    assert _normalize_hit({**stop, "name": "Aeschenplatz"})["name"] == "Aeschenplatz"
 
 
 def test_normalize_hit_drops_missing_coords():
@@ -121,11 +163,13 @@ def test_extract_stops_returns_empty_on_non_list():
     assert _extract_stops("oops", 20) == []
 
 
-def test_extract_stops_drops_non_stop_entries():
-    payload = [_STOP_BASEL, _ADDRESS, _STOP_AESCHEN]
+def test_extract_stops_keeps_addresses_in_motis_order():
+    payload = [_STOP_BASEL, _ADDRESS, {"type": "POI", "name": "x", "lat": 1.0, "lon": 1.0}]
     out = _extract_stops(payload, 20)
-    assert len(out) == 2
-    assert [r["name"] for r in out] == ["Basel SBB", "Basel, Aeschenplatz"]
+    assert [(r["name"], r["kind"]) for r in out] == [
+        ("Basel SBB", "stop"),
+        ("Bahnhofstrasse 1", "address"),
+    ]
 
 
 def test_extract_stops_respects_size_limit():
@@ -142,8 +186,134 @@ def test_extract_stops_empty_list_in_empty_list_out():
 
 
 def test_extract_stops_all_filtered_returns_empty():
-    """A response containing only non-STOP entries → []."""
-    assert _extract_stops([_ADDRESS, _ADDRESS], 20) == []
+    """A response containing only entries of no known type → []."""
+    unknown = {"type": "POI", "name": "x", "lat": 1.0, "lon": 1.0}
+    assert _extract_stops([unknown, unknown], 20) == []
+
+
+# ──────────────────────── several sessions ──────────────────────────
+
+
+def _row(name: str, kind: str = "stop", lat: float = 47.0, lon: float = 7.0) -> dict:
+    return {"name": name, "kind": kind, "latitude": lat, "longitude": lon}
+
+
+def test_merge_takes_the_sessions_in_turn_and_keeps_a_shared_row_once():
+    rail = [_row("Basel SBB"), _row("Bern"), _row("Biel")]
+    city = [_row("basel sbb", lat=47.00001), _row("Aeschenplatz"), _row("Basel SBB", "place")]
+    assert [(r["name"], r["kind"]) for r in geocode_mod._merge([rail, city], 20)] == [
+        ("Basel SBB", "stop"),
+        ("Bern", "stop"),
+        ("Aeschenplatz", "stop"),
+        ("Biel", "stop"),
+        ("Basel SBB", "place"),
+    ]
+
+
+def test_merge_stops_at_the_size_and_takes_no_answer_as_empty():
+    rail = [_row(f"r{i}") for i in range(10)]
+    city = [_row(f"c{i}") for i in range(10)]
+    assert [r["name"] for r in geocode_mod._merge([rail, city], 3)] == ["r0", "c0", "r1"]
+    assert geocode_mod._merge([], 5) == []
+    assert geocode_mod._merge([[], []], 5) == []
+
+
+async def _never() -> None:
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_every_session_is_asked_and_answers_keep_their_order(monkeypatch):
+    asked = []
+
+    async def fake(session_id, q, client_gone=None):
+        asked.append((session_id, q, client_gone))
+        return [session_id]
+
+    monkeypatch.setattr(geocode_mod, "_fetch_motis_geocode", fake)
+
+    out = await geocode_mod._answers(["eu19", "fr-ch"], "bern", _never)
+
+    assert out == [["eu19"], ["fr-ch"]]
+    assert asked == [("eu19", "bern", None), ("fr-ch", "bern", None)]
+
+
+@pytest.mark.asyncio
+async def test_when_the_browser_leaves_the_calls_are_cancelled(monkeypatch):
+    cancelled = []
+
+    async def slow(session_id, q, client_gone=None):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(session_id)
+            raise
+
+    async def gone() -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(geocode_mod, "_fetch_motis_geocode", slow)
+
+    assert await geocode_mod._answers(["a", "b"], "x", gone) == []
+    assert sorted(cancelled) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_when_listening_for_the_browser_fails_every_answer_is_awaited(monkeypatch):
+    async def fake(session_id, q, client_gone=None):
+        await asyncio.sleep(0.01)
+        return [session_id]
+
+    async def broken() -> None:
+        raise RuntimeError("receive failed")
+
+    monkeypatch.setattr(geocode_mod, "_fetch_motis_geocode", fake)
+
+    assert await geocode_mod._answers(["a", "b"], "x", broken) == [["a"], ["b"]]
+
+
+class _Rows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def scalars(self):
+        return self
+
+    def all(self):
+        return self._rows
+
+
+class _Db:
+    def __init__(self, rows):
+        self.rows = rows
+        self.closed = False
+
+    def execute(self, _statement):
+        return _Rows(self.rows)
+
+    def close(self):
+        self.closed = True
+
+
+def _session(sid: str, config: dict | None = None) -> SimpleNamespace:
+    return SimpleNamespace(id=sid, config=config)
+
+
+def test_the_sessions_asked_leave_out_engines_started_on_demand():
+    db = _Db(
+        [
+            _session("eu19"),
+            _session("fr-ch", {engine_demand.ON_DEMAND: False}),
+            _session("big", {engine_demand.ON_DEMAND: True}),
+        ]
+    )
+    assert geocode_mod._motis_session_ids(db) == ["eu19", "fr-ch"]
+    assert db.closed
+
+
+def test_at_most_six_sessions_are_asked():
+    db = _Db([_session(f"s{i}") for i in range(9)])
+    assert geocode_mod._motis_session_ids(db) == [f"s{i}" for i in range(6)]
 
 
 # ──────────────────────── _fetch_motis_geocode ──────────────────────────
