@@ -198,16 +198,18 @@ stage is reported by name. Restarting from the failed stage depends on the test 
   are not redone), up to 25 feeds. Each feed left out has a line in the job log with MOTIS's
   reason, and the log ends with their list. The feed stays in the session: the next build tries it
   again, so each rebuild pays for finding it again.
-- Measured on the server, France + Switzerland, 27 Dec 2026: stage `osr` 4 min 43 s to 6 min 33 s,
-  13.3 to 14.8 GiB held at most.
+- Measured on the server, France + Switzerland, 27 Dec 2026: the first complete staged build, see
+  §5. Over four builds stage `osr` took 4 min 43 s to 6 min 33 s and held 13.3 to 18.0 GiB at
+  most: the figure is a 5 s sample, to read as an order of magnitude.
 
 Not done:
 
 - Restarting from the failed stage. MOTIS would skip the finished tasks, but VIATOR deletes a
   failed build's folder (they filled the disk on 2026-10-01). Keeping it is the owner's choice
   between disk and time.
-- A run against a real MOTIS. The unit tests use a fake docker; the first staged build on the
-  server is the test.
+- ~~A run against a real MOTIS.~~ Done 2026-12-27 (§5): the stages ran one container each and the
+  result served. The leaving-out of a refused feed did not come into play in that build (no feed
+  was refused once the three repairs were in), so it is still tested with a fake docker only.
 
 ### Step 4 — VIATOR writes the MOTIS configuration
 
@@ -349,13 +351,50 @@ the memory of the running engine. Three outcomes:
 | Fits only alone on the server | Step 5. |
 | Does not fit alone | Drop shapes and `railviz` (step 4), crop the OSM file to the two countries, then step 6. |
 
+### Measured, 2026-12-27 (v0.1.46.21)
+
+Session `fr-ch-all-motis`: 502 providers generated from the NAPs with the regional aggregates, 489
+timetable files in the build (the others were never fetched), every mode, GTFS only; OSM of
+France and Switzerland merged into one file (5.4 GB). Settings: walks between stops on, place
+search on, shapes off, live map index off, merging of duplicate trips on. Max-memory build, in
+stages.
+
+| Stage | Time | Most memory held |
+|---|---|---|
+| `osr` (streets) | 5 min 12 s | 18.0 GiB |
+| `tt` (timetables) | 4 min 04 s | 6.3 GiB |
+| `matches` | 57 s | 5.6 GiB |
+| `osr_footpath` (walks between stops) | 2 min 57 s | 21.5 GiB |
+| `adr` (place search) | 7 min 20 s | 9.7 GiB |
+| `adr_extend` | 41 s | 6.5 GiB |
+| All stages | 21 min 25 s | 21.5 GiB |
+
+The running engine held 6.1 GiB a quarter of an hour after its start, before any search; the six
+engines of the server then held about 46 GiB of 94. MOTIS reads part of its files when used, so
+the figure in use may be higher: not measured yet. Size on disk: not measured.
+
+Outcome: **the first row**. It fits with the other sessions running, and neither step 5 nor
+step 6 is needed for this target. What costs memory is the streets, not the timetables: 489
+feeds of every mode hold 6.3 GiB at most. More countries will weigh by their OSM file first.
+
+Three repairs were needed before MOTIS loaded every feed, each found by a build that stopped:
+
+- a GTFS-Flex `locations.geojson` starting with a byte order mark (2 feeds);
+- an agency with no time zone (the dataset now gets its provider's country zone as default);
+- GTFS files kept in a folder of the zip (3 feeds).
+
+Not looked at yet: the quality of the answers (walks between a tram stop and a station,
+cross-border trips, how many duplicate trips were merged and how many remain).
+
 ## 6. Open points
 
-1. Memory of a France + Switzerland import: unknown until measured.
+1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
+   build, 6.1 GiB for the engine at rest.
 2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
    source of 2.11.2); a first staged build on the server will confirm it.
 3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
-4. Licences: some city feeds are published for non-commercial use only. The check belongs in step 2.
+4. ~~Licences.~~ Decided by the owner, 2026-12-25: a licence never leaves a feed out, VIATOR being
+   a proof of concept and not a commercial product. The list still shows each feed's licence.
 5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Unchanged by
    this design.
 6. The OSM extract must keep footpaths in cities; the `rail-focused` filter was built for OTP and is
