@@ -446,8 +446,11 @@ function _suggestionHtml(s, i) {
   const country = s.country_iso
     ? ` <span style="color:var(--rail-steel)">[${escHTML(s.country_iso)}]</span>`
     : '';
+  // A MOTIS row says what it is: a stop of a session's timetables, or an
+  // address / a place of its map (the search is then routed by position).
+  const kinds = {address: 'address', place: 'place'};
   const transit = s.source === 'motis'
-    ? ' <span style="color:var(--rail-steel);font-size:0.75em">(transit)</span>'
+    ? ` <span style="color:var(--rail-steel);font-size:0.75em">(${kinds[s.kind] || 'transit'})</span>`
     : '';
   return `<div class="suggestion" data-i="${i}">${escHTML(s.name)}${country}${transit}</div>`;
 }
@@ -525,11 +528,12 @@ function setupAutocomplete(prefix) {
     //   /api/stations/suggest — rail stations from the station module, or
     //                  VIATOR's own list (Trainline ODbL) when the module
     //                  is not used or does not answer; from 3 characters.
-    //   /api/geocode — MOTIS geocoder of the first serving MOTIS session,
-    //                  unlocks urban-transit stops (BVB Basel trams,
+    //   /api/geocode — MOTIS geocoders of every serving MOTIS session a
+    //                  search asks: urban-transit stops (BVB Basel trams,
     //                  Saint-Louis cross-border tram, etc.) that aren't
-    //                  in master_stations. Returns [] if no MOTIS session
-    //                  is serving, so behaviour degrades to "stations only".
+    //                  in master_stations, plus addresses and places.
+    //                  Returns [] if no MOTIS session is serving, so
+    //                  behaviour degrades to "stations only".
     const qs = encodeURIComponent(q);
     geocodeCall = new AbortController();
     const [fromStations, fromMotis] = await Promise.all([

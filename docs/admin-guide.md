@@ -2083,10 +2083,13 @@ warns before searching when the chosen date is in the past, since a
 session's timetable usually starts around the day it was built.
 
 **MOTIS geocoder lines in the web log.** The station fields of `/journey`
-also ask the first serving MOTIS session's geocoder. A call that a newer
-keystroke, a pick or leaving the field supersedes is aborted by the page
-and logged at INFO as
-`MOTIS geocoder call for session <sid> ended: reason=superseded`. A real
+also ask the geocoder of every serving MOTIS session a search asks (those
+in the fanout whose engine is not started on demand, at most six), and
+propose its stops, addresses and places; a search from an address is routed
+by its position. A call that a newer keystroke, a pick or leaving the field
+supersedes is aborted by the page and logged at INFO as
+`MOTIS geocoder calls ended: reason=superseded`, then one
+`MOTIS geocoder call for session <sid> ended: reason=cancelled` a session. A real
 failure stays a WARNING with a reason word and the exception's type, e.g.
 `MOTIS geocoder unreachable for session <sid>: reason=timeout (ReadTimeout)`
 (`timeout` is the 1.5 s budget, `connect` a refused or unresolved

@@ -274,9 +274,10 @@ async def test_a_session_deleted_mid_fanout_gives_the_federated_empty_result(
 async def test_geocode_reads_off_the_loop_and_returns_its_connection(
     fresh_db: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The MOTIS session is picked in a worker thread, and the request's
-    pooled connection is back in the pool before the geocoder is asked
-    (the #380 pattern: a typeahead must not hold one over a network call)."""
+    """The MOTIS sessions are read in a worker thread, and the request's
+    pooled connection is back in the pool before any geocoder is asked
+    (the #380 pattern: a typeahead must not hold one over a network call).
+    Every serving MOTIS session of the fanout is asked, so one call each."""
     from app.api import geocode
     from app.db import engine
 
@@ -292,7 +293,8 @@ async def test_geocode_reads_off_the_loop_and_returns_its_connection(
         with _sql_threads() as sql:
             r = await client.get("/api/geocode", params={"q": "zz loop"})
     assert r.status_code == 200, r.text
-    assert checked_out == [0]
+    assert checked_out
+    assert set(checked_out) == {0}
     assert sql.on_loop == []
     assert sql.ran_off_loop("FROM sessions")
 

@@ -8,14 +8,20 @@ Swiss national feed, which includes BVB Basel trams + Saint-Louis cross-
 border tram terminus + every VBZ, TPG, etc. stop), MOTIS's own geocoder
 already knows every stop — but the UI has no way to surface them today.
 
-This endpoint forwards a free-text query to the first serving MOTIS
-session's `/api/v1/geocode`, normalises the response to the same row
-shape the typeahead's master_stations consumer expects
-(`{name, latitude, longitude, country_iso, uic}`), and is intended to
-be merged with the master_stations result list client-side.
+This endpoint forwards a free-text query to the `/api/v1/geocode` of every
+serving MOTIS session a search fans out to (the page has no session chooser:
+a search asks them all, so the suggestions come from them all), normalises
+the answers to the row shape the typeahead's master_stations consumer
+expects (`{name, latitude, longitude, country_iso, uic}` plus `kind`), and
+is intended to be merged with the master_stations result list client-side.
+
+Since 2026-12-28 the rows are stops, addresses and places: a search between
+two streets is routed by position, MOTIS walking to the nearest stops. Until
+then only the first MOTIS session by id was asked (eu19, rail only, so a
+tram stop of another session was never proposed) and addresses were dropped.
 
 Returns an empty list — never a 5xx — if no MOTIS session is serving or
-its geocoder is unreachable. The typeahead degrades gracefully to its
+no geocoder is reachable. The typeahead degrades gracefully to its
 master_stations-only behaviour, which is exactly what users get today.
 """
 
@@ -31,6 +37,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
+from .. import engine_demand
 from ..db import get_db
 from ..db_steps import db_step
 from ..models import Session as SessionRow
@@ -46,43 +53,77 @@ log = logging.getLogger(__name__)
 # every keystroke wait. 1.5 s is generous for an in-cluster HTTP hop.
 _GEOCODE_TIMEOUT_S = 1.5
 
+# At most this many sessions are asked for one keystroke, in id order.
+_MAX_SESSIONS = 6
 
-def _motis_session_id(db: DbSession) -> str | None:
-    """The id of `_pick_motis_session`'s session; the pooled connection is
-    handed back before the geocoder call (#397, the #380 pattern)."""
-    motis = _pick_motis_session(db)
-    motis_id = None if motis is None else motis.id
+# MOTIS's location types (openapi `LocationType`) → the row's `kind`.
+_KINDS = {"STOP": "stop", "ADDRESS": "address", "PLACE": "place"}
+
+
+def _motis_session_ids(db: DbSession) -> list[str]:
+    """The ids of the MOTIS sessions to ask; the pooled connection is handed
+    back before the geocoder calls (#397, the #380 pattern)."""
+    ids = [row.id for row in _serving_motis_sessions(db)]
     db.close()
-    return motis_id
+    return ids
 
 
-def _pick_motis_session(db: DbSession) -> SessionRow | None:
-    """Pick the MOTIS session whose geocoder to query.
+def _serving_motis_sessions(db: DbSession) -> list[SessionRow]:
+    """The MOTIS sessions whose geocoder is asked: serving and in the fanout,
+    ordered by id, at most `_MAX_SESSIONS`. A session whose engine is started
+    on demand is left out: its engine may be stopped, and a keystroke must
+    neither wait for it nor start it."""
+    rows = (
+        db.execute(
+            select(SessionRow)
+            .where(SessionRow.engine == "motis")
+            .where(SessionRow.state == SessionState.SERVING.value)
+            .where(SessionRow.include_in_fanout.is_(True))
+            .order_by(SessionRow.id)
+        )
+        .scalars()
+        .all()
+    )
+    always_on = [row for row in rows if not engine_demand.wants_on_demand(row.config)]
+    return always_on[:_MAX_SESSIONS]
 
-    Strategy: first serving + fanout-enabled MOTIS session, ordered by id
-    for stability. A more sophisticated picker (geographic affinity,
-    user-selected default, query all and merge) is a follow-up.
-    """
-    return db.execute(
-        select(SessionRow)
-        .where(SessionRow.engine == "motis")
-        .where(SessionRow.state == SessionState.SERVING.value)
-        .where(SessionRow.include_in_fanout.is_(True))
-        .order_by(SessionRow.id)
-        .limit(1)
-    ).scalar_one_or_none()
+
+def _default_area(item: dict[str, Any]) -> str:
+    """The name of the area MOTIS marks as the one to show (the town), else ""."""
+    areas = item.get("areas")
+    if not isinstance(areas, list):
+        return ""
+    for area in areas:
+        if isinstance(area, dict) and area.get("default") is True:
+            name = area.get("name")
+            return name if isinstance(name, str) else ""
+    return ""
+
+
+def _label(item: dict[str, Any], kind: str, name: str) -> str:
+    """What the typeahead shows. A stop keeps its name as the feed gives it;
+    an address gets its house number and its town, a place its town, since a
+    street name alone exists in many towns."""
+    if kind == "stop":
+        return name
+    number = item.get("houseNumber")
+    if kind == "address" and isinstance(number, str) and number:
+        name = f"{name} {number}"
+    area = _default_area(item)
+    return f"{name}, {area}" if area and area.lower() not in name.lower() else name
 
 
 def _normalize_hit(item: Any) -> dict[str, Any] | None:
     """Map one MOTIS geocoder hit to the typeahead row shape.
 
-    MOTIS returns mixed-type results (STOP, ADDRESS, PLACE, ...). We
-    surface only STOPs — addresses and POIs aren't useful for journey
-    planning and the typeahead picker doesn't know what to do with them.
+    MOTIS returns STOP, ADDRESS and PLACE results. All three are kept, each
+    with its `kind`: the picker needs only a name and a position, and a
+    search from an address is routed by that position.
     """
     if not isinstance(item, dict):
         return None
-    if item.get("type") != "STOP":
+    kind = _KINDS.get(item.get("type"))  # type: ignore[arg-type]
+    if kind is None:
         return None
     lat = item.get("lat")
     lon = item.get("lon")
@@ -92,7 +133,7 @@ def _normalize_hit(item: Any) -> dict[str, Any] | None:
     if not isinstance(name, str) or not name:
         return None
     return {
-        "name": name,
+        "name": _label(item, kind, name),
         "latitude": float(lat),
         "longitude": float(lon),
         # MOTIS exposes ISO 3166-1 alpha-2 in `country` for most stops;
@@ -107,6 +148,7 @@ def _normalize_hit(item: Any) -> dict[str, Any] | None:
         # Tag the source so the UI can distinguish curated rail stops
         # from MOTIS-only ones (e.g. render a tram-icon badge later).
         "source": "motis",
+        "kind": kind,
     }
 
 
@@ -114,8 +156,8 @@ def _extract_stops(payload: Any, size: int) -> list[dict[str, Any]]:
     """Filter and normalise MOTIS geocode raw hits into typeahead rows.
 
     Pure function — takes whatever JSON the geocoder returned (could be
-    not-a-list, mixed types, etc.) and yields up to `size` STOP rows in
-    the master_stations row shape. Easy to unit-test without HTTP.
+    not-a-list, mixed types, etc.) and yields up to `size` rows (stops,
+    addresses, places, in MOTIS's order) in the master_stations row shape. Easy to unit-test without HTTP.
     """
     if not isinstance(payload, list):
         return []
@@ -223,6 +265,62 @@ async def _fetch_motis_geocode(
         return []
 
 
+def _merge(answers: list[list[dict[str, Any]]], size: int) -> list[dict[str, Any]]:
+    """Up to `size` rows of several sessions' answers, taken in turn (first of
+    each, then second of each, ...) so no session's rows fill the list alone;
+    a row two sessions give (same kind, name and position to ~10 m) is kept
+    once."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, float, float]] = set()
+    for rank in range(max((len(rows) for rows in answers), default=0)):
+        for rows in answers:
+            if rank >= len(rows):
+                continue
+            row = rows[rank]
+            key = (
+                row["kind"],
+                row["name"].lower(),
+                round(row["latitude"], 4),
+                round(row["longitude"], 4),
+            )
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(row)
+            if len(out) >= size:
+                return out
+    return out
+
+
+async def _answers(
+    session_ids: list[str], q: str, client_gone: Callable[[], Awaitable[None]]
+) -> list[Any]:
+    """Each session's geocoder payload, asked at once; `[]` when the browser
+    drops the request first (the calls in flight are then cancelled). One
+    watcher for all the calls: a request's `receive` is not read twice at once."""
+    calls = asyncio.ensure_future(
+        asyncio.gather(*(_fetch_motis_geocode(sid, q) for sid in session_ids))
+    )
+    gone = asyncio.ensure_future(client_gone())
+    try:
+        await asyncio.wait({calls, gone}, return_when=asyncio.FIRST_COMPLETED)
+        if calls.done():
+            return list(calls.result())
+        if gone.exception() is None:
+            log.info("MOTIS geocoder calls ended: reason=superseded")
+            return []
+        # Listening for the browser failed: wait for MOTIS, as before.
+        return list(await calls)
+    finally:
+        for task in (calls, gone):
+            task.cancel()
+        await asyncio.wait({calls, gone})
+        if not gone.cancelled():
+            gone.exception()  # retrieved, so asyncio does not report it as lost
+        if not calls.cancelled():
+            calls.exception()
+
+
 @router.get("")
 async def geocode(
     request: Request,
@@ -231,18 +329,18 @@ async def geocode(
     q: Annotated[str, Query(min_length=2, max_length=200)],
     size: Annotated[int, Query(ge=1, le=50)] = 20,
 ) -> list[dict[str, Any]]:
-    """Proxy a free-text query to the first serving MOTIS session.
+    """Proxy a free-text query to the serving MOTIS sessions of the fanout.
 
-    Returns up to `size` STOP-type rows shaped like master_stations:
-        {name, latitude, longitude, country_iso, uic, source}
+    Returns up to `size` rows (stops, addresses, places) shaped like
+    master_stations: {name, latitude, longitude, country_iso, uic, source, kind}
 
-    The endpoint never raises — a missing or unhealthy MOTIS session
-    returns `[]` so the typeahead degrades to master_stations alone.
+    The endpoint never raises — a missing or unhealthy MOTIS session gives
+    no row, so the typeahead degrades to master_stations alone.
     """
     # The session read runs in the thread pool (#397): a typeahead calls this
     # on every keystroke, on the event loop every request shares.
-    motis_id = await db_step(_motis_session_id, db)
-    if motis_id is None:
+    session_ids = await db_step(_motis_session_ids, db)
+    if not session_ids:
         return []
-    payload = await _fetch_motis_geocode(motis_id, q, lambda: _client_gone(request))
-    return _extract_stops(payload, size)
+    payloads = await _answers(session_ids, q, lambda: _client_gone(request))
+    return _merge([_extract_stops(payload, size) for payload in payloads], size)
