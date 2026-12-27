@@ -150,3 +150,50 @@ def test_the_option_is_off_when_the_database_cannot_be_read(
 
     monkeypatch.setattr(worker, "SessionLocal", _broken)
     assert worker._motis_staged_build(_SID) is False
+
+
+def test_a_feed_motis_refuses_is_left_out_and_the_stage_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first France + Switzerland build (27 Dec 2026): one feed out of 489
+    stopped stage tt. The build drops it from config.yml and runs tt again,
+    without running osr a second time."""
+    _, seen = _setup(tmp_path, monkeypatch, staged=True)
+    graphs = tmp_path / "graphs"
+    tt_runs = 0
+
+    def _fake_run(cmd: list[str], **_kwargs: Any) -> _Proc:
+        nonlocal tt_runs
+        if "stats" in cmd:
+            return _Proc(stdout="3GiB / 47GiB\n")
+        seen.append(list(cmd))
+        staging = graphs / cmd[cmd.index("-w") + 1].partition("/graphs/")[2]
+        if "config" in cmd:
+            staging.joinpath("config.yml").write_text(
+                "osm: x\ntimetable:\n  datasets:\n"
+                f"    sncf:\n      path: /inbox/{_SID}/gtfs/sncf.zip\n      extend_calendar: false\n"
+                f"    bad:\n      path: /inbox/{_SID}/gtfs/bad.zip\n      extend_calendar: false\n"
+                "street_routing: true\n"
+            )
+            return _Proc(stdout="config written\n")
+        stage = cmd[cmd.index("--filter") + 1] if "--filter" in cmd else motis_build.REMAINING
+        if stage == "tt":
+            tt_runs += 1
+            if tt_runs == 1:
+                return _Proc(
+                    1, f"unable to import: no loader for /inbox/{_SID}/gtfs/bad.zip found\n"
+                )
+            assert "bad.zip" not in staging.joinpath("config.yml").read_text()
+            staging.joinpath("tt.bin").write_bytes(b"dummy")
+        return _Proc(stdout=f"running tasks: [{stage}]\n")
+
+    monkeypatch.setattr(worker.subprocess, "run", _fake_run)
+    log, ok, _ = worker.run_build_motis(session_id=_SID)
+
+    assert ok, log
+    assert _filters(seen)[:3] == ["osr", "tt", "tt"]
+    assert _filters(seen).count("osr") == 1
+    assert "[viator] motis refused bad.zip: not a timetable MOTIS can read." in log
+    assert "[viator] motis: 1 feeds left out of this build, their trips are missing: bad.zip" in log
+    assert "[viator] motis stage osr: done" in log
+    assert "motis import stopped in stage" not in log
