@@ -548,3 +548,11 @@ def test_address_label_adds_a_number_that_is_only_part_of_another() -> None:
     )
     assert hit is not None
     assert hit["name"] == "Route de Lyon 1332 3"
+
+
+def test_motis_session_ids_keeps_only_the_chosen_sessions() -> None:
+    """The search form's ticked sessions narrow the geocoders asked; a chosen
+    session that is not among the serving MOTIS ones is not added."""
+    rows = [SimpleNamespace(id="eu19", config={}), SimpleNamespace(id="fr-ch", config={})]
+    assert geocode_mod._motis_session_ids(_Db(rows), ["fr-ch", "nap-fr-rail"]) == ["fr-ch"]
+    assert geocode_mod._motis_session_ids(_Db(rows), []) == []

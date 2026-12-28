@@ -63,6 +63,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         return {}
 
     monkeypatch.setattr(config_service, "get_all", get_all)
+    # No database here: the search form's list of sessions is empty.
+    monkeypatch.setattr(pages, "_fanout_session_choices", lambda _db: [])
     app.dependency_overrides[get_db] = lambda: object()
     try:
         # Not entered as a context manager: the application's startup hook stays off.

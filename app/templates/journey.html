@@ -136,6 +136,9 @@
    feat/hafas-journey-comparison) shares the same `.compare-ref-field`
    layout so both checkboxes line up; the legacy `.compare-ojp-field`
    selector remains as an alias for any sub-page that referenced it. */
+.session-choice { border: 1px solid #d5dbe6; border-radius: 6px; margin: .8rem 0 0; padding: .3rem .7rem .5rem; }
+.session-choice legend { font-weight: 600; padding: 0 .3rem; }
+.session-choice .session-engine { color: #6b7280; font-size: .85em; }
 .compare-ref-field,
 .compare-ojp-field { display: flex; align-items: center; gap: 0.4rem; margin: 0.2rem 0 0.6rem; font-size: 0.9rem; cursor: pointer; }
 .compare-ref-field input,
@@ -259,6 +262,21 @@
       <option value="otp">OTP only</option>
       <option value="motis">MOTIS only</option>
     </select>
+
+    {# The sessions a search asks: every serving session of the fanout, all
+       ticked. Unticking some sends `session_ids`, and the address and stop
+       suggestions then come from the ticked MOTIS sessions only. #}
+    {% if fanout_sessions %}
+    <fieldset class="session-choice">
+      <legend>Sessions</legend>
+      {% for s in fanout_sessions %}
+      <label class="compare-ref-field">
+        <input type="checkbox" class="session-pick" value="{{ s.id }}" checked>
+        {{ s.id }} <span class="session-engine">({{ s.engine | upper }})</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
 
     {# v0.1.35 — only rendered when OJP comparison is enabled AND a token
        is configured (journey_page passes ojp_comparison_enabled). The
@@ -420,6 +438,17 @@ const STATION_SUGGEST_MIN = 3;
 // threshold (was 16, needs ≤ 15), and to keep the suggestion-HTML chips
 // outside a nested template literal (S4624).
 
+// The sessions ticked in the form: null when the form lists none or all are
+// ticked (the search then asks every session of the fanout, as before).
+function _chosenSessions() {
+  const boxes = [...document.querySelectorAll('.session-pick')];
+  if (!boxes.length || boxes.every(b => b.checked)) return null;
+  return boxes.filter(b => b.checked).map(b => b.value);
+}
+function _sessionQuery(chosen) {
+  return (chosen || []).map(id => `&session=${encodeURIComponent(id)}`).join('');
+}
+
 function _mergeSuggestions(fromStations, fromMotis) {
   // Master_stations entries win on lowercased-name conflict (they carry
   // UIC + dedicated operator codes); MOTIS-only entries are appended.
@@ -535,12 +564,15 @@ function setupAutocomplete(prefix) {
     //                  Returns [] if no MOTIS session is serving, so
     //                  behaviour degrades to "stations only".
     const qs = encodeURIComponent(q);
+    const chosen = _chosenSessions();
     geocodeCall = new AbortController();
     const [fromStations, fromMotis] = await Promise.all([
       q.length >= STATION_SUGGEST_MIN
         ? _postJson('/api/stations/suggest', {q})
         : Promise.resolve([]),
-      _fetchJson(`/api/geocode?q=${qs}&size=20`, geocodeCall.signal),
+      chosen && !chosen.length
+        ? Promise.resolve([])
+        : _fetchJson(`/api/geocode?q=${qs}&size=20${_sessionQuery(chosen)}`, geocodeCall.signal),
     ]);
     if (mine !== seq) return;
     items = _mergeSuggestions(fromStations, fromMotis);
@@ -749,6 +781,7 @@ document.getElementById('journey-form').addEventListener('submit', async (e) => 
   // no-filter path (any value, even null, would skip the filter, but
   // omitting keeps the wire format clean for tcpdump/log readers).
   const engineSel = document.getElementById('engine')?.value;
+  const chosenSessions = _chosenSessions();
   const body = {
     from: { lat: fLat, lon: fLon, label: document.getElementById('from-name').value, uic: fUic },
     to:   { lat: tLat, lon: tLon, label: document.getElementById('to-name').value, uic: tUic },
@@ -763,6 +796,7 @@ document.getElementById('journey-form').addEventListener('submit', async (e) => 
     // submission silently degrades to "no comparison" without erroring.
     compare_hafas: !!document.getElementById('compare-hafas')?.checked,
     ...(engineSel ? { engine: engineSel } : {}),
+    ...(chosenSessions ? { session_ids: chosenSessions } : {}),
   };
   const btn = document.getElementById('go-btn');
   btn.disabled = true; btn.textContent = 'Searching…';
