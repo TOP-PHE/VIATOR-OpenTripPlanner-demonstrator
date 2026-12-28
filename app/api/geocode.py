@@ -103,11 +103,18 @@ def _default_area(item: dict[str, Any]) -> str:
 def _label(item: dict[str, Any], kind: str, name: str) -> str:
     """What the typeahead shows. A stop keeps its name as the feed gives it;
     an address gets its house number and its town, a place its town, since a
-    street name alone exists in many towns."""
+    street name alone exists in many towns. MOTIS 2.11.2 already ends an
+    address's name with its house number ("Rue de Marsilly 13"), so the
+    number is added only when the name does not hold it."""
     if kind == "stop":
         return name
     number = item.get("houseNumber")
-    if kind == "address" and isinstance(number, str) and number:
+    if (
+        kind == "address"
+        and isinstance(number, str)
+        and number
+        and number.lower() not in name.lower().split()
+    ):
         name = f"{name} {number}"
     area = _default_area(item)
     return f"{name}, {area}" if area and area.lower() not in name.lower() else name
