@@ -60,15 +60,16 @@ _MAX_SESSIONS = 6
 _KINDS = {"STOP": "stop", "ADDRESS": "address", "PLACE": "place"}
 
 
-def _motis_session_ids(db: DbSession) -> list[str]:
-    """The ids of the MOTIS sessions to ask; the pooled connection is handed
-    back before the geocoder calls (#397, the #380 pattern)."""
-    ids = [row.id for row in _serving_motis_sessions(db)]
+def _motis_session_ids(db: DbSession, chosen: list[str] | None = None) -> list[str]:
+    """The ids of the MOTIS sessions to ask, among `chosen` when the search
+    form names its sessions; the pooled connection is handed back before the
+    geocoder calls (#397, the #380 pattern)."""
+    ids = [row.id for row in _serving_motis_sessions(db, chosen)]
     db.close()
     return ids
 
 
-def _serving_motis_sessions(db: DbSession) -> list[SessionRow]:
+def _serving_motis_sessions(db: DbSession, chosen: list[str] | None = None) -> list[SessionRow]:
     """The MOTIS sessions whose geocoder is asked: serving and in the fanout,
     ordered by id, at most `_MAX_SESSIONS`. A session whose engine is started
     on demand is left out: its engine may be stopped, and a keystroke must
@@ -84,7 +85,11 @@ def _serving_motis_sessions(db: DbSession) -> list[SessionRow]:
         .scalars()
         .all()
     )
-    always_on = [row for row in rows if not engine_demand.wants_on_demand(row.config)]
+    always_on = [
+        row
+        for row in rows
+        if not engine_demand.wants_on_demand(row.config) and (chosen is None or row.id in chosen)
+    ]
     return always_on[:_MAX_SESSIONS]
 
 
@@ -335,6 +340,7 @@ async def geocode(
     _: Annotated[CurrentUser, Depends(require_logged_in)],
     q: Annotated[str, Query(min_length=2, max_length=200)],
     size: Annotated[int, Query(ge=1, le=50)] = 20,
+    session: Annotated[list[str] | None, Query(max_length=50)] = None,
 ) -> list[dict[str, Any]]:
     """Proxy a free-text query to the serving MOTIS sessions of the fanout.
 
@@ -346,7 +352,7 @@ async def geocode(
     """
     # The session read runs in the thread pool (#397): a typeahead calls this
     # on every keystroke, on the event loop every request shares.
-    session_ids = await db_step(_motis_session_ids, db)
+    session_ids = await db_step(_motis_session_ids, db, session)
     if not session_ids:
         return []
     payloads = await _answers(session_ids, q, lambda: _client_gone(request))

@@ -96,7 +96,22 @@ def test_the_motis_half_is_unchanged(template_text: str) -> None:
 
     assert re.search(r"^const SUGGEST_MIN = 2;$", template_text, re.M)
     assert "if (q.length < SUGGEST_MIN)" in refresh
-    assert "_fetchJson(`/api/geocode?q=${qs}&size=20`, geocodeCall.signal)" in refresh
+    # The same call, with the sessions ticked in the form when not all are.
+    assert (
+        "_fetchJson(`/api/geocode?q=${qs}&size=20${_sessionQuery(chosen)}`, geocodeCall.signal)"
+        in refresh
+    )
+    assert "const chosen = _chosenSessions();" in refresh
+
+
+def test_the_search_sends_the_ticked_sessions_only_when_some_are_unticked(
+    template_text: str,
+) -> None:
+    """All boxes ticked, or no box at all, sends no `session_ids`: the search
+    asks every session of the fanout, as before the form listed them."""
+    assert "if (!boxes.length || boxes.every(b => b.checked)) return null;" in template_text
+    assert "...(chosenSessions ? { session_ids: chosenSessions } : {})," in template_text
+    assert 'class="session-pick" value="{{ s.id }}" checked' in template_text
 
 
 def test_a_superseded_geocoder_call_is_aborted(template_text: str) -> None:

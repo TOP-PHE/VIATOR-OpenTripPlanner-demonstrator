@@ -335,3 +335,32 @@ async def test_query_hafas_reference_never_raises_on_timeout():
         )
     assert result["status"] == "timeout"
     assert result["trips"] == []
+
+
+def test_select_fanout_sessions_keeps_only_the_chosen_sessions():
+    """The sessions ticked in the search form narrow the fanout; without a
+    choice the SQL names no session id."""
+    captured: dict = {}
+
+    class _FakeScalars:
+        def all(self):
+            return []
+
+    class _FakeResult:
+        def scalars(self):
+            return _FakeScalars()
+
+    class _FakeDb:
+        def execute(self, stmt):
+            captured["sql"] = str(stmt.compile(compile_kwargs={"literal_binds": True}))
+            return _FakeResult()
+
+    _select_fanout_sessions(_FakeDb(), None)
+    assert "sessions.id in" not in captured["sql"].lower()
+
+    _select_fanout_sessions(_FakeDb(), None, ["fr-ch-all-motis"])
+    where_clause = captured["sql"].lower().split("where")[1]
+    assert "sessions.id in" in where_clause
+    assert "fr-ch-all-motis" in where_clause
+    # The fanout flag still applies: a choice never adds a session.
+    assert "include_in_fanout" in where_clause

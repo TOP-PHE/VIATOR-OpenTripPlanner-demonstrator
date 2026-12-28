@@ -83,6 +83,10 @@ exist to feed them.
 3. Set **Depart** (date and time).
 4. Choose an **Engine**: *All engines*, *OTP only*, or *MOTIS only*. Selecting one engine
    isolates it; selecting all runs them in parallel and merges results.
+   Under it, **Sessions** lists every serving session of the fanout, all ticked. Untick the
+   ones the search should not ask; the stop and address suggestions then come from the ticked
+   MOTIS sessions only. A session that is not in the fanout is not listed (Sessions page,
+   column *Fanout*).
 5. Tick the reference planners you want to compare against:
    - **Compare with Swiss OJP reference** — official Swiss service. Swiss content only.
    - **Compare with ÖBB HAFAS** — covers DACH plus major cross-border services

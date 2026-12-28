@@ -100,6 +100,10 @@ class FanoutBody(BaseModel):
     # the fanout restricts to sessions whose `engine` column matches.
     # Used by the search form's engine dropdown to compare planner outputs.
     engine: str | None = None
+    # The sessions the operator ticked in the search form. None = every
+    # serving session of the fanout (the default). A session that is not
+    # serving or not in the fanout is never asked, chosen or not.
+    session_ids: list[str] | None = Field(default=None, max_length=50)
 
     model_config = {"populate_by_name": True}
 
@@ -872,11 +876,16 @@ def _no_serving_sessions_message(engine: str | None) -> str:
     return f"No serving fanout-enabled sessions with engine={engine!r}"
 
 
-def _select_fanout_sessions(db: DbSession, engine: str | None) -> list[SessionRow]:
+_NO_CHOSEN_SESSION = "None of the chosen sessions is serving and enabled for fanout"
+
+
+def _select_fanout_sessions(
+    db: DbSession, engine: str | None, session_ids: list[str] | None = None
+) -> list[SessionRow]:
     """Resolve the serving + fanout-enabled session list, optionally
-    restricted by engine. Pulled out of the route so the SQL shape is
-    obvious from one place — but kept thin (no caching, no extra joins)
-    so the route's flow stays linear."""
+    restricted by engine and to the sessions the operator chose. Pulled out
+    of the route so the SQL shape is obvious from one place — but kept thin
+    (no caching, no extra joins) so the route's flow stays linear."""
     stmt = (
         select(SessionRow)
         .where(SessionRow.state == SessionState.SERVING.value)
@@ -884,6 +893,8 @@ def _select_fanout_sessions(db: DbSession, engine: str | None) -> list[SessionRo
     )
     if engine is not None:
         stmt = stmt.where(SessionRow.engine == engine)
+    if session_ids is not None:
+        stmt = stmt.where(SessionRow.id.in_(session_ids))
     return list(db.execute(stmt).scalars().all())
 
 
@@ -911,7 +922,7 @@ async def fanout(
     executions and their trip signatures, the commit) runs in the thread
     pool, one after the other on the request's session; the event loop only
     awaits the engines."""
-    cfg, sessions = await db_step(_fanout_sessions, db, body.engine)
+    cfg, sessions = await db_step(_fanout_sessions, db, body.engine, body.session_ids)
 
     when_kind, when = _resolve_when(body)
     overall_start = time.monotonic()
@@ -1112,14 +1123,19 @@ _Refusal = timetable_window.OutsideTimetable | engine_demand.NotReady
 _QueryResult = tuple[str, dict[str, Any], list[CanonicalJourney], int, _Refusal | None]
 
 
-def _fanout_sessions(db: DbSession, engine: str | None) -> tuple[dict[str, Any], list[SessionRow]]:
+def _fanout_sessions(
+    db: DbSession, engine: str | None, session_ids: list[str] | None = None
+) -> tuple[dict[str, Any], list[SessionRow]]:
     """The platform config and the sessions to fan out to; 400 for an unknown
     engine, 409 when no session matches."""
     cfg = config_service.get_all(db)
     _validate_engine_filter(engine)
-    sessions = _select_fanout_sessions(db, engine)
+    sessions = _select_fanout_sessions(db, engine, session_ids)
     if not sessions:
-        raise HTTPException(409, _no_serving_sessions_message(engine))
+        raise HTTPException(
+            409,
+            _no_serving_sessions_message(engine) if session_ids is None else _NO_CHOSEN_SESSION,
+        )
     return cfg, sessions
 
 

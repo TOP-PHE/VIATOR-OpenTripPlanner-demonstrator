@@ -343,6 +343,22 @@ def _comparison_flags(db: Session) -> dict[str, bool]:
     }
 
 
+def _journey_page_data(db: Session) -> dict[str, Any]:
+    """What the search form needs from the database, read in one go: the
+    comparison flags, and the sessions a search asks (serving and in the
+    fanout), which the form lists so that the operator can untick some."""
+    rows = db.execute(
+        select(SessionRow.id, SessionRow.engine)
+        .where(SessionRow.state == "serving")
+        .where(SessionRow.include_in_fanout.is_(True))
+        .order_by(SessionRow.id)
+    ).all()
+    return {
+        **_comparison_flags(db),
+        "fanout_sessions": [{"id": row.id, "engine": row.engine or "otp"} for row in rows],
+    }
+
+
 @router.get("/journey", response_class=HTMLResponse)
 async def journey_page(
     request: Request,
@@ -365,7 +381,7 @@ async def journey_page(
     station_attribution: dict[str, Any] | None = (
         await station_module.attribution() if station_module.enabled() else None
     )
-    flags = await run_in_threadpool(_comparison_flags, db)
+    flags = await run_in_threadpool(_journey_page_data, db)
     return templates.TemplateResponse(
         request,
         "journey.html",
