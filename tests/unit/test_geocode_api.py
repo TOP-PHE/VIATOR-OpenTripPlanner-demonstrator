@@ -516,3 +516,35 @@ async def test_client_gone_returns_on_the_disconnect_message_only():
 
     await asyncio.wait_for(geocode_mod._client_gone(request), 1)
     assert seen == ["http.request", "http.disconnect"]
+
+
+def test_address_label_does_not_repeat_a_number_the_name_holds() -> None:
+    """Seen on the live MOTIS 2.11.2: the name of an address already ends
+    with its house number, and the row read "Rue de Marsilly 13 13"."""
+    hit = _normalize_hit(
+        {
+            "type": "ADDRESS",
+            "name": "Rue de Marsilly 13",
+            "houseNumber": "13",
+            "lat": 46.2,
+            "lon": -1.16,
+            "areas": [{"name": "Nieul-sur-Mer", "default": True}],
+        }
+    )
+    assert hit is not None
+    assert hit["name"] == "Rue de Marsilly 13, Nieul-sur-Mer"
+
+
+def test_address_label_adds_a_number_that_is_only_part_of_another() -> None:
+    """Only a whole word counts: "3" is not held by "Route de Lyon 1332"."""
+    hit = _normalize_hit(
+        {
+            "type": "ADDRESS",
+            "name": "Route de Lyon 1332",
+            "houseNumber": "3",
+            "lat": 1.0,
+            "lon": 2.0,
+        }
+    )
+    assert hit is not None
+    assert hit["name"] == "Route de Lyon 1332 3"
