@@ -113,6 +113,8 @@ def platform_config(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     CONFIG_READS.clear()
     monkeypatch.setattr(config_service, "get_all", get_all)
+    # No database here: the search form's list of sessions is empty.
+    monkeypatch.setattr(pages, "_fanout_session_choices", lambda _db: [])
     return values
 
 
