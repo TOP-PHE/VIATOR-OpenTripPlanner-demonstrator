@@ -98,6 +98,10 @@ exist to feed them.
 ### Reading the result
 
 - Each itinerary is a **card**; click it to expand the individual legs (train, walk, transfer).
+- Itineraries are listed by departure time. **"N much slower journeys"** under the list holds
+  the ones the same session beats clearly: another leaves no earlier, arrives no later, and is
+  faster by more than one hour for each change the slower one saves. Click it to see them. A
+  journey without a change, or with a night train the data marks as one, is never put there.
 - The **flag** on each card (`ALL`, `SUBSET`, `<session>_ONLY`) shows which data sources found
   that journey — useful when several countries' feeds are loaded at once.
 - With side-by-side on and ÖBB as the only reference, VIATOR and ÖBB itineraries that VIATOR

@@ -136,6 +136,9 @@
    feat/hafas-journey-comparison) shares the same `.compare-ref-field`
    layout so both checkboxes line up; the legacy `.compare-ojp-field`
    selector remains as an alias for any sub-page that referenced it. */
+.outclassed-trips { margin: .4rem 0 .8rem; }
+.outclassed-trips > summary { cursor: pointer; padding: .4rem 0; color: var(--brand-blue); }
+.outclassed-trips > summary .hint { color: var(--rail-steel); font-size: .85rem; }
 .session-choice { border: 1px solid #d5dbe6; border-radius: 6px; margin: .8rem 0 0; padding: .3rem .7rem .5rem; }
 .session-choice legend { font-weight: 600; padding: 0 .3rem; }
 .session-choice .session-engine { color: #6b7280; font-size: .85em; }
@@ -1248,12 +1251,14 @@ function _slotIndexByEngine(trips) {
 }
 
 function _engineRowSortKey(trips, row) {
-  // The departure the row's first cell shows (its OTP side, else its MOTIS side).
+  // The departure, then the arrival, the row's first cell shows (its OTP side,
+  // else its MOTIS side).
   const engine = row.otp === null ? 'motis' : 'otp';
   const trip = trips[row.otp === null ? row.motis : row.otp];
   if (!trip) return '';
   const shown = _engineSessionRow(trip, engine);
-  return String((shown && shown.row.departure_at) || trip.best.departure_at || '');
+  const times = (shown && shown.row.departure_at) ? shown.row : trip.best;
+  return `${times.departure_at || ''}|${times.arrival_at || ''}`;
 }
 
 function _engineRows(trips, comparison) {
@@ -1316,17 +1321,25 @@ function renderComparisonGrid(payload) {
   const trips = payload.trips || [];
   const rows = _engineRows(trips, comparison);
   if (!rows.length) return '';
-  const cells = rows.flatMap((row) => [
+  const cells = (list) => list.flatMap((row) => [
     _cellForRow(trips, row.otp, 'otp'),
     _cellForRow(trips, row.motis, 'motis'),
     _pairNotesRow(row),
-  ]);
+  ]).join('');
+  // A row is folded when every journey it shows is outclassed.
+  const folded = rows.filter((row) => _rowIsOutclassed(trips, row));
+  const shown = rows.filter((row) => !folded.includes(row));
+  const foldedGrid = _foldedHtml(folded.length, `<div class="compare-grid">${cells(folded)}</div>`);
   return `${_renderToggleControls()}${_pairedGridSummary(comparison)}
   <div class="compare-grid">
     <div class="compare-header"><span class="engine-pill">OTP</span> sessions</div>
     <div class="compare-header"><span class="engine-pill motis">MOTIS</span> sessions</div>
-    ${cells.join('')}
-  </div>`;
+    ${cells(shown)}
+  </div>${foldedGrid}`;
+}
+
+function _rowIsOutclassed(trips, row) {
+  return [row.otp, row.motis].every((i) => i === null || trips[i].outclassed);
 }
 
 // PR-194 — side-by-side comparison layout. When the opt-in checkbox
@@ -1428,6 +1441,28 @@ function _duplicateDepartureArrivalIndices(trips) {
     }
   });
   return dupIndices;
+}
+
+// The journeys the server marks `outclassed` (app/journey/outclassed.py: the
+// same session has one that leaves no earlier, arrives no later and is much
+// faster) are folded under the list, never dropped: one click shows them.
+function _foldedHtml(count, bodyHtml) {
+  if (!count) return '';
+  return `<details class="outclassed-trips">
+    <summary>${count} much slower journey${count === 1 ? '' : 's'} <span class="hint">— the same session has one that leaves no earlier, arrives no later and is much faster</span></summary>
+    ${bodyHtml}
+  </details>`;
+}
+
+// The flat list, by departure then arrival. `i` stays the journey's place in
+// `payload.trips`: the {} button and the duplicate badge look it up there.
+function _tripListHtml(trips, cardHtml) {
+  const key = (t) => `${t.best.departure_at || ''}|${t.best.arrival_at || ''}`;
+  const rows = trips.map((t, i) => ({ t, i }))
+    .sort((a, b) => key(a.t).localeCompare(key(b.t)) || a.i - b.i);
+  const html = (list) => list.map(({ t, i }) => cardHtml(t, i)).join('');
+  const folded = rows.filter(({ t }) => t.outclassed);
+  return html(rows.filter(({ t }) => !t.outclassed)) + _foldedHtml(folded.length, html(folded));
 }
 
 // v0.1.44 — VIATOR trip card markup, extracted out of render()'s
@@ -1710,7 +1745,7 @@ function render(payload) {
   const _dupIndices = _duplicateDepartureArrivalIndices(payload.trips);
   const cards = comparisonGrid
     ? ''
-    : payload.trips.map((t, i) => _viatorTripCardHtml(t, i, _dupIndices.has(i))).join('');
+    : _tripListHtml(payload.trips, (t, i) => _viatorTripCardHtml(t, i, _dupIndices.has(i)));
   // v0.1.36 — Phase 2 comparison summary strip. Rendered above the
   // result cards when OJP comparison was opted in AND succeeded. The
   // three pills count distinct itinerary fingerprints (within-engine
