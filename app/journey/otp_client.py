@@ -204,6 +204,7 @@ async def fetch_journeys(
     from_stop_id: str | None = None,
     to_stop_id: str | None = None,
     session_timezone: str | None = None,
+    extra_change_minutes: int = 0,
 ) -> tuple[dict[str, Any], list[CanonicalJourney]]:
     """Call OTP's `planConnection`. Returns (raw_response, trips_for_recorder).
 
@@ -255,6 +256,7 @@ async def fetch_journeys(
         "__NUM_ITINERARIES__", str(int(num_itineraries))
     )
 
+    _ = extra_change_minutes  # for MOTIS; OTP's own is `transferSlack` (router_config.py)
     dt_iso = _earliest_departure(when, session_timezone)
 
     def _payload(use_stop_ids: bool) -> dict[str, Any]:

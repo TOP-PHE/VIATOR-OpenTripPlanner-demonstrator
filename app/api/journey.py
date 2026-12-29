@@ -188,6 +188,7 @@ async def _query_session(
     search_window_seconds: int,
     start_engine: bool = True,
     engine_wait_s: float = 0.0,
+    extra_change_minutes: int = 0,
 ) -> _QueryResult:
     """Returns (status, raw, journeys, response_ms, outside_timetable).
 
@@ -207,6 +208,7 @@ async def _query_session(
     (OTP_NUM_ITINERARIES / OTP_SEARCH_WINDOW_SECONDS, both runtime-editable).
     Both engines accept the knobs (motis_client.fetch_journeys mirrors otp_client's
     signature) so the comparison view can show the same time window on each side.
+    `extra_change_minutes` (MOTIS_EXTRA_CHANGE_MINUTES) is for MOTIS; OTP ignores it.
     """
     start = time.monotonic()
     not_ready = await _engine_not_ready(session, start=start_engine, wait_s=engine_wait_s)
@@ -227,6 +229,7 @@ async def _query_session(
             from_stop_id=_stop_id_for(session, body.from_.uic),
             to_stop_id=_stop_id_for(session, body.to.uic),
             session_timezone=_session_timezone(session),
+            extra_change_minutes=extra_change_minutes,
         )
         refusal = None if trips else timetable_window.from_otp_answer(raw)
         status = "ok" if trips else "no_route"
@@ -935,6 +938,7 @@ async def fanout(
             timeout_ms = int(cfg["FANOUT_TIMEOUT_MS"])
             num_itineraries = int(cfg["OTP_NUM_ITINERARIES"])
             search_window_seconds = int(cfg["OTP_SEARCH_WINDOW_SECONDS"])
+            extra_change_minutes = int(cfg["MOTIS_EXTRA_CHANGE_MINUTES"])
 
             ojp_task, hafas_task = _start_reference_tasks(cfg, body, when)
             results = await asyncio.gather(
@@ -950,6 +954,7 @@ async def fanout(
                         # (each search would otherwise stop one to start the next).
                         start_engine=len(sessions) == 1,
                         engine_wait_s=float(cfg["ENGINE_ON_DEMAND_WAIT_S"]),
+                        extra_change_minutes=extra_change_minutes,
                     )
                     for s in sessions
                 ]
@@ -997,7 +1002,9 @@ async def fanout(
     # See docs/federated-planner-design.md.
     federated_trips: list[CanonicalJourney] = []
     if not merged_trips and federate:
-        federated_trips = await _federated_fallback(db, body, when, sessions, timeout_ms)
+        federated_trips = await _federated_fallback(
+            db, body, when, sessions, timeout_ms, extra_change_minutes
+        )
         if federated_trips and status != "error":
             status = "ok"
 
@@ -1086,6 +1093,7 @@ async def _federated_fallback(
     when: datetime,
     sessions: list[SessionRow],
     timeout_ms: int,
+    extra_change_minutes: int,
 ) -> list[CanonicalJourney]:
     """The federated planner's stitched journeys; `[]` when it fails (logged,
     never a 500)."""
@@ -1108,6 +1116,7 @@ async def _federated_fallback(
             session_timezone_for={s.id: _session_timezone(s) for s in sessions},
             origin_position=(body.from_.lat, body.from_.lon),
             dest_position=(body.to.lat, body.to.lon),
+            extra_change_minutes=extra_change_minutes,
         )
     except Exception:
         logging.getLogger(__name__).exception("federated planner failed (non-fatal)")
@@ -1377,6 +1386,7 @@ async def plan(
                 num_itineraries=int(cfg["OTP_NUM_ITINERARIES"]),
                 search_window_seconds=int(cfg["OTP_SEARCH_WINDOW_SECONDS"]),
                 engine_wait_s=float(cfg["ENGINE_ON_DEMAND_WAIT_S"]),
+                extra_change_minutes=int(cfg["MOTIS_EXTRA_CHANGE_MINUTES"]),
             )
     except concurrency.ConcurrencyExceeded as exc:
         raise HTTPException(503, str(exc), headers={"Retry-After": "5"}) from exc

@@ -42,6 +42,8 @@ const SECTIONS = [
   // time window on each side. Cost: OTP RAPTOR scales near-quadratically
   // on searchWindow.
   { title: 'Journey query depth', keys: ['OTP_NUM_ITINERARIES','OTP_SEARCH_WINDOW_SECONDS'] },
+  // Minutes MOTIS adds to every change of a search, published times included (0 = none).
+  { title: 'Time to change (MOTIS)', keys: ['MOTIS_EXTRA_CHANGE_MINUTES'] },
   // Swiss OJP reference comparison — paste the bearer token from
   // dev-dashboard.opentransportdata.swiss into OJP_API_TOKEN. The feature
   // stays off until OJP_COMPARISON_ENABLED is ticked AND a token is set.

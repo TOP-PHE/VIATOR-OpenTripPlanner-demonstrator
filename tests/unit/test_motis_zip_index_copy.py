@@ -47,7 +47,8 @@ def _zip(path: Path, members: dict[str, bytes], *, placeholders: bool = True) ->
 
 _GTFS = {
     "agency.txt": b"agency_id,agency_name\nA,Zou\n",
-    "stops.txt": b"stop_id,stop_name\nS1,Nice\n",
+    # A station alone: no time to change to give it (app/gtfs_change_times.py).
+    "stops.txt": b"stop_id,stop_name,location_type\nS1,Nice,1\n",
     "routes.txt": b"route_id,agency_id\nR1,A\n",
 }
 _NETEX = {

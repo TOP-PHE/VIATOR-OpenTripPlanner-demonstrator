@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import Any
 
 from ..canonical import (
@@ -103,9 +104,13 @@ def feed_id_from_motis_id(motis_id: str | None) -> str | None:
 
 
 def journeys_from_plan(
-    raw: Mapping[str, Any], *, session_id: str | None = None
+    raw: Mapping[str, Any], *, session_id: str | None = None, extra_change_minutes: int = 0
 ) -> list[CanonicalJourney]:
-    """One journey per itinerary of a `plan` answer, in the engine's order."""
+    """One journey per itinerary of a `plan` answer, in the engine's order.
+
+    `extra_change_minutes`: the `additionalTransferTime` the plan was asked with.
+    MOTIS counts it in the walk between two vehicles; it is taken off again, so
+    that a walk is the walk and the rest is time to spare."""
     source = JourneySource(
         provider="motis",
         role="viator",
@@ -118,12 +123,15 @@ def journeys_from_plan(
         if not isinstance(itinerary, Mapping):
             continue
         legs = [_leg(leg) for leg in itinerary.get("legs") or [] if isinstance(leg, Mapping)]
+        legs = mark_transfers(legs)
+        if extra_change_minutes > 0:
+            legs = [_without_extra(leg, extra_change_minutes * 60) for leg in legs]
         transfers = itinerary.get("transfers")
         out.append(
             CanonicalJourney(
                 id=f"motis:{session_id or '-'}:{rank}",
                 source=source,
-                legs=mark_transfers(legs),
+                legs=legs,
                 departure=timing(parse_instant(itinerary.get("startTime"))),
                 arrival=timing(parse_instant(itinerary.get("endTime"))),
                 duration_seconds=int(itinerary.get("duration") or 0),
@@ -131,6 +139,21 @@ def journeys_from_plan(
             )
         )
     return out
+
+
+def _without_extra(leg: CanonicalLeg, extra_seconds: int) -> CanonicalLeg:
+    """A walk between two vehicles, ended `extra_seconds` earlier. The walks to the
+    first vehicle and from the last carry no extra time."""
+    if leg.kind != "transfer":
+        return leg
+    seconds = min(extra_seconds, leg.duration_seconds)
+    arrival = leg.arrival
+    return leg.model_copy(
+        update={
+            "duration_seconds": leg.duration_seconds - seconds,
+            "arrival": timing(arrival.timetabled - timedelta(seconds=seconds) if arrival else None),
+        }
+    )
 
 
 def _end(place: Mapping[str, Any]) -> CanonicalLocation:

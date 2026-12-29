@@ -128,6 +128,7 @@ async def replay(
         timeout_ms=int(cfg["JOURNEY_TIMEOUT_MS"]),
         num_itineraries=int(cfg["OTP_NUM_ITINERARIES"]),
         search_window_seconds=int(cfg["OTP_SEARCH_WINDOW_SECONDS"]),
+        extra_change_minutes=int(cfg["MOTIS_EXTRA_CHANGE_MINUTES"]),
     )
     for s in plan.queued:
         try:
@@ -154,6 +155,7 @@ class _Knobs:
     timeout_ms: int
     num_itineraries: int
     search_window_seconds: int
+    extra_change_minutes: int
 
 
 async def _replay_one(db: DbSession, plan: _ReplayPlan, knobs: _Knobs, s: _Queued) -> str:
@@ -175,6 +177,7 @@ async def _replay_one(db: DbSession, plan: _ReplayPlan, knobs: _Knobs, s: _Queue
             timeout_ms=knobs.timeout_ms,
             num_itineraries=knobs.num_itineraries,
             search_window_seconds=knobs.search_window_seconds,
+            extra_change_minutes=knobs.extra_change_minutes,
         )
         status = "ok" if trips else "no_route"
     except Exception:

@@ -1583,7 +1583,10 @@ order, not sorted by `order` (counted when they disagree). A GTFS zip gets a cop
 `graphs/motis/<sid>/_gtfs/` (`gtfs_motis_clean.clean_zip`), when one of its files has fields
 padded with spaces in its first rows (Renfe Cercanías pads every line): nigiri matches column
 names and ids exactly, so a padded `end_date` header or route id makes every trip vanish without
-an error. `worker._MOTIS_COPIES` holds the two kinds of copy (cache folder, version, converter).
+an error. The copy also gets a `transfers.txt` with 4 minutes to change at each stop where the feed
+publishes no time (`gtfs_change_times`, never over a published one), so nearly every GTFS zip has
+one; when nothing else needs repair only that member is written again.
+`worker._MOTIS_COPIES` holds the two kinds of copy (cache folder, version, converter).
 A Line without `TransportMode` gets
 `rail` (or `bus` by its ShortName), else route type 1700 (OTHER); a Line's own `OperatorRef` is
 copied into `additionalOperators`, the only place nigiri reads a Line's operator, and an

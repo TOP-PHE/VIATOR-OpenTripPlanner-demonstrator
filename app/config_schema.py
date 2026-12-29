@@ -60,6 +60,14 @@ CONFIG_SCHEMA: dict[str, FieldSpec] = {
     # 12h roughly triples wall-time per query on dense national feeds.
     "OTP_NUM_ITINERARIES": {"type": "int", "default": 12, "min": 1, "max": 50},
     "OTP_SEARCH_WINDOW_SECONDS": {"type": "int", "default": 21600, "min": 600, "max": 86400},
+    # Minutes a search asks MOTIS to add to every change, the ones whose time
+    # the provider publishes included (`additionalTransferTime`). 0, the
+    # default: the build gives a time where a GTFS feed publishes none
+    # (app/gtfs_change_times.py), and only there. For a session whose feeds are
+    # NeTEx, which the build cannot do. Searches of the Journey page and their
+    # replay only, not coverage runs. OTP has its own (`transferSlack`,
+    # app/router_config.py).
+    "MOTIS_EXTRA_CHANGE_MINUTES": {"type": "int", "default": 0, "min": 0, "max": 15},
     # ── Swiss OJP reference comparison ────────────────────────────────
     # Opt-in journey-search comparison against an external reference OJP
     # endpoint (opentransportdata.swiss OJP 2.0). See

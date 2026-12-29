@@ -280,6 +280,7 @@ async def test_two_motis_sessions_are_stitched_at_the_station_they_share(tmp_pat
         when=datetime(2026, 5, 22, 8, 0, tzinfo=UTC),
         sessions=[fr, ch],
         timeout_ms=5000,
+        extra_change_minutes=2,
     )
     assert len(out) == 1
     stitch = out[0]
@@ -287,6 +288,7 @@ async def test_two_motis_sessions_are_stitched_at_the_station_they_share(tmp_pat
     assert stitch.source.stitched_from_sessions == ["fr-all-motis", "ch-all-motis"]
     assert len(stitch.legs) == 2
     assert [a["session_id"] for a in asked] == ["fr-all-motis", "ch-all-motis"]
+    assert [a["extra_change_minutes"] for a in asked] == [2, 2]
     # The second session is asked from the hub, ten minutes after the first arrives there.
     assert (asked[1]["from_lat"], asked[1]["from_lon"]) == (47.55, 7.59)
     assert asked[1]["when"] == datetime(2026, 5, 22, 11, 10, tzinfo=UTC)

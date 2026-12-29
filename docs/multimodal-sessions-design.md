@@ -228,16 +228,17 @@ or false; one left out keeps what MOTIS wrote. The build writes them into `confi
 
 | Choice | `config.yml` | Effect |
 |---|---|---|
-| `footpaths` | `osr_footpath` | Walks between nearby stops computed on the streets (import task `osr_footpath`). Longer build. The one that matters for tram to train. |
+| `footpaths` | `osr_footpath` | Walks between nearby stops computed on the streets (import task `osr_footpath`). Longer build. Not used by the searches, see below. |
 | `geocoding` | `geocoding`, `reverse_geocoding` | MOTIS's place search (tasks `adr`, `adr_extend`). The search box uses it for stops the station list lacks. |
 | `shapes` | `timetable.with_shapes` | Exact route of each trip, for a map. VIATOR draws none. |
 | `railviz` | `timetable.railviz` | Index of the live vehicle map, built at each start of the engine (`src/data.cc`) and held in memory. VIATOR does not call `map/trips`; `map/stops` does not need it. |
 
-**Found 2026-12-29: the searches do not use the walks of `footpaths` yet.** MOTIS keeps them apart
+**The searches do not use the walks of `footpaths`** (found 2026-12-29). MOTIS keeps them apart
 from the feeds' own transfers (`src/compute_footpaths.cc`, foot profile) and takes them only when a
-search says `useRoutedTransfers=true` (`src/endpoints/routing.cc`); VIATOR's requests do not. Turning
-it on is not a one-word change: a street walk counts its walking time alone, without the feed's
-change time, so it goes with `additionalTransferTime`. To be measured on the live engine first.
+search says `useRoutedTransfers=true` (`src/endpoints/routing.cc`); VIATOR's requests do not. A
+street walk counts its walking time alone, without the feed's change time. Measured, §5: they make
+short changes shorter, so they stay off, and a build that leaves `footpaths` out loses nothing
+today.
 
 A fifth choice, `merge_duplicates` (`timetable.merge_dupes_inter_src`, off in MOTIS), added
 2026-12-25 for the owner's rule on duplicates (single-network files first, from an aggregate only
@@ -392,6 +393,56 @@ Three repairs were needed before MOTIS loaded every feed, each found by a build 
 Not looked at yet: the quality of the answers (walks between a tram stop and a station,
 cross-border trips, how many duplicate trips were merged and how many remain).
 
+### Time to change, measured 2026-12-29 (v0.1.46.25)
+
+MOTIS proposes a change as soon as the walk, or the feed's change time, fits between two vehicles:
+nothing is left to spare. Twelve searches on `fr-ch-all-motis`, three trips asked four ways
+(4 January 2027, 08:15, six hours, 12 journeys asked). "Tight" counts the changes with less than
+two minutes left once the walk is done; each cell gives tight / all changes, then the fastest and
+the median journey in minutes.
+
+| Asked | La Rochelle → Bern | Lyon → Grenoble | Basel → Interlaken |
+|---|---|---|---|
+| as before | 17 / 63 · 491 · 873 | 6 / 33 · 161 · 164 | 0 / 7 · 125 · 128 |
+| two minutes added to every change | 0 / 63 · 501 · 879 | 0 / 26 · 163 · 164 | 0 / 7 · 125 · 128 |
+| street walks | 17 / 62 · 491 · 873 | 1 / 26 · 163 · 164 | 6 / 16 · 121 · 123 |
+| street walks and two minutes | 0 / 63 · 491 · 909 | 0 / 25 · 161 · 164 | 0 / 7 · 122 · 127 |
+
+Decision of the owner, 2026-12-29: **two more minutes only where the provider publishes no time**.
+Added to a search they lengthen every change, a published one too (Zürich HB: 7 minutes become 9),
+and MOTIS's answer does not say which case a change is. So the rule is applied to the feed, in the
+copy the build makes for MOTIS (`app/gtfs_change_times.py`):
+
+| In the feed's `transfers.txt` | What MOTIS reads |
+|---|---|
+| A time, whatever it is | The same time |
+| Nothing for the platform, a time for its station | The station's time: GTFS applies it to every platform, MOTIS to none |
+| Nothing for the stop | A row of 4 minutes: MOTIS's own 2, and 2 to spare |
+| Nothing for the stop, less than 4 minutes to another stop | That shorter time, or no row under 3: MOTIS applies a stop's own time to every walk that touches it, and would lengthen the published one |
+| A "recommended" change (type 0) without a time | 4 minutes. MOTIS reads the empty field as 0 |
+| A guaranteed connection (type 1) without a time | As published. The provider holds the second vehicle: in the Swiss feed 11,456 of 13,581 leave the minute the first arrives |
+
+Tried on feeds of the national access points (files of 2026 kept on the development machine, not the
+server's; not yet on a live engine). No published time was changed:
+
+| Feed | Stops given a time | Time to make the copy |
+|---|---|---|
+| Switzerland | 45,766 | 8 s |
+| Île-de-France | 3,232 | 6 s |
+| SNCF TGV, Intercités and TER (publishes none) | 5,364 | under 1 s |
+| Auvergne-Rhône-Alpes | 30,596, and 37,695 rows without a time | 2 s |
+| TER Hauts-de-France (publishes all) | 0, no copy | under 1 s |
+
+- It takes effect at the next build of a session, for its GTFS feeds. Nearly every GTFS feed is now
+  copied: `graphs/motis/<sid>/_gtfs/` takes about as much disk as the feeds themselves.
+- NeTEx feeds get nothing: MOTIS reads no change time from them. `MOTIS_EXTRA_CHANGE_MINUTES`
+  (`additionalTransferTime`, 0 by default) adds minutes to every change of a search, published ones
+  included, for the Journey page, its replay and the federated planner, not for coverage runs.
+- A walk longer than 4 minutes between two stops gets no time to spare (Montparnasse to
+  Sèvres-Lecourbe, 14 minutes). The Journey page shows it in red.
+- Street walks stay off: they replace the feed's change time by a shorter one, and VIATOR may
+  lengthen a provider's change time, never shorten it.
+
 ## 6. Open points
 
 1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
@@ -401,7 +452,8 @@ cross-border trips, how many duplicate trips were merged and how many remain).
 3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
 4. ~~Licences.~~ Decided by the owner, 2026-12-25: a licence never leaves a feed out, VIATOR being
    a proof of concept and not a commercial product. The list still shows each feed's licence.
-5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Unchanged by
-   this design.
+5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Where a GTFS feed
+   gives none, the build writes 4 minutes (§5). SNCF publishes its own in a separate file, not read
+   yet: French stations have the 4 minutes until then.
 6. The OSM extract must keep footpaths in cities; the `rail-focused` filter was built for OTP and is
    not meant for this.

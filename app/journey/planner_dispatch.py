@@ -48,6 +48,7 @@ class _FetchJourneys(Protocol):
         from_stop_id: str | None = ...,
         to_stop_id: str | None = ...,
         session_timezone: str | None = ...,
+        extra_change_minutes: int = ...,
     ) -> tuple[dict[str, Any], list[CanonicalJourney]]: ...
 
 

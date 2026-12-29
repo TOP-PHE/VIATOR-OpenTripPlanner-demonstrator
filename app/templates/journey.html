@@ -897,6 +897,17 @@ function hubAddBtn(name, lat, lon, stopId) {
 // walk (the passenger stays on board). `at` is the leg boarded.
 const NOT_A_VEHICLE = /^(WALK|TRANSFER|BIKE|BICYCLE.*|RENTAL|SCOOTER.*|CAR|CAR_.*)?$/i;
 const TIGHT_CHANGE_S = 120;
+// Seconds a passenger needs between two places: two minutes at least, else 55 m
+// of straight line a minute. null when a place has no position.
+function _walkNeeded(from, to) {
+  const at = [from.to_lat, from.to_lon, to.from_lat, to.from_lon];
+  if (!at.every(Number.isFinite)) return null;
+  const north = (at[2] - at[0]) * 111320;
+  const east = (at[3] - at[1]) * 111320 * Math.cos(at[0] * Math.PI / 180);
+  return Math.max(120, Math.hypot(north, east) / 55 * 60);
+}
+// An engine counts a stop's minimum time to change as a walk. `minimum`: what it
+// counts exceeds the walk itself by two minutes, so the margin is already in it.
 function _changes(legs) {
   const out = [];
   let previous = null;
@@ -905,7 +916,9 @@ function _changes(legs) {
     if (NOT_A_VEHICLE.test(leg.mode || '')) { walk += leg.duration_seconds || 0; return; }
     const total = previous ? (Date.parse(leg.departure) - Date.parse(previous.arrival)) / 1000 : NaN;
     if (Number.isFinite(total) && (total !== 0 || walk > 0)) {
-      out.push({at, total, walk, spare: total - walk});
+      const needed = _walkNeeded(previous, leg);
+      const minimum = needed !== null && walk - needed >= TIGHT_CHANGE_S;
+      out.push({at, total, walk, spare: total - walk, minimum});
     }
     previous = leg;
     walk = 0;
@@ -918,15 +931,23 @@ function _spareText(spare) {
   return spare < 60 ? 'no time to spare' : `${dur(spare)} to spare`;
 }
 
+function _isTight(change) {
+  return change.spare < (change.minimum ? 0 : TIGHT_CHANGE_S);
+}
+
 function _changeRowHtml(change) {
-  const walk = change.walk > 0 ? `${dur(change.walk)} to walk, ` : '';
-  const tight = change.spare < TIGHT_CHANGE_S ? ' class="change-tight"' : '';
+  if (change.minimum && change.spare >= 0 && change.spare < 60) {
+    return `<div class="change-row">Change: ${dur(change.total)} — the minimum time to change here</div>`;
+  }
+  const what = change.minimum ? 'minimum' : 'to walk';
+  const walk = change.walk > 0 ? `${dur(change.walk)} ${what}, ` : '';
+  const tight = _isTight(change) ? ' class="change-tight"' : '';
   return `<div class="change-row">Change: ${dur(Math.max(0, change.total))} — ${walk}<span${tight}>${_spareText(change.spare)}</span></div>`;
 }
 
 // On a card: the changes with less than two minutes to spare, '' when none.
 function tightChangesHtml(legs) {
-  const tight = _changes(legs).filter(c => c.spare < TIGHT_CHANGE_S);
+  const tight = _changes(legs).filter(_isTight);
   if (!tight.length) return '';
   const places = tight.map(c => escHTML(legs[c.at].from_name || '—')).join(', ');
   return `<span class="change-tight">tight change${tight.length === 1 ? '' : 's'}: ${places}</span> · `;

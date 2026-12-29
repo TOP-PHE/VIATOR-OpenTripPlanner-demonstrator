@@ -56,7 +56,8 @@ def script() -> str:
     constants = re.findall(r"^const (?:NOT_A_VEHICLE|TIGHT_CHANGE_S) = .*;$", text, re.M)
     assert len(constants) == 2
     functions = []
-    for name in ("dur", "_changes", "_spareText", "_changeRowHtml", "tightChangesHtml"):
+    names = "dur _walkNeeded _changes _spareText _isTight _changeRowHtml tightChangesHtml"
+    for name in names.split():
         match = re.search(rf"^function {name}\(.*?^}}$", text, re.S | re.M)
         assert match, f"{name} not found in journey.html"
         functions.append(match.group(0))
@@ -132,6 +133,48 @@ def test_a_journey_with_time_at_each_change_has_no_note(script: str) -> None:
 )
 def test_what_is_no_change(script: str, legs: list[dict], why: str) -> None:
     assert _changes(script, legs) == [], why
+
+
+def _at(leg: dict, end: str, lat: float, lon: float) -> dict:
+    return {**leg, f"{end}_lat": lat, f"{end}_lon": lon}
+
+
+def _change_of(minutes: int, counted: int, metres: float) -> list[dict]:
+    """Two trains `minutes` apart, their stops `metres` apart, the engine counting `counted`."""
+    return [
+        _at(_leg("RAIL", "08:00", "09:00"), "to", 47.378, 8.54),
+        _leg("WALK", "09:00", f"09:{counted:02}"),
+        _at(
+            _leg("RAIL", f"09:{minutes:02}", "10:00", "Zürich HB"),
+            "from",
+            47.378 + metres / 111320,
+            8.54,
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "counted", "metres", "text", "tight"),
+    [
+        (7, 7, 80, "Change: 7m — the minimum time to change here", False),  # published
+        (4, 4, 0, "Change: 4m — the minimum time to change here", False),  # given by the build
+        (10, 7, 80, "Change: 10m — 7m minimum, 3m to spare", False),
+        (5, 7, 80, "Change: 5m — 7m minimum, 2m too short", True),
+        (14, 14, 970, "Change: 14m — 14m to walk, no time to spare", True),  # Sèvres-Lecourbe
+        (4, 4, 200, "Change: 4m — 4m to walk, no time to spare", True),
+        (2, 2, 0, "Change: 2m — 2m to walk, no time to spare", True),  # MOTIS's own two minutes
+    ],
+)
+def test_a_minimum_time_kept_is_not_a_tight_change(
+    script: str, minutes: int, counted: int, metres: float, text: str, tight: bool
+) -> None:
+    """What the engine counts is far more than the walk: the margin is in it."""
+    legs = json.dumps(_change_of(minutes, counted, metres))
+    html = _run(script, f"_changes({legs}).map(_changeRowHtml).join('')")
+    assert isinstance(html, str)
+    assert re.sub(r"<[^>]+>", "", html) == text
+    note = _run(script, f"tightChangesHtml({legs})")
+    assert ("Zürich HB" in str(note)) is tight
 
 
 def test_every_mode_the_server_calls_no_ride_is_no_vehicle_here(script: str) -> None:

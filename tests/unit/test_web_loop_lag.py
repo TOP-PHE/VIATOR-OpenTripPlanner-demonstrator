@@ -248,7 +248,6 @@ async def _plan(timeout_ms: int = 9900) -> tuple[dict[str, Any], list[Any]]:
         to_lon=10.99,
         when=datetime(2099, 9, 9, 9, 0, tzinfo=UTC),
         timeout_ms=timeout_ms,
-        base_url="http://zz.invalid:8080",
     )
 
 

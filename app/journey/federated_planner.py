@@ -453,6 +453,7 @@ class _LegContext:
     coords: dict[str, tuple[float, float]]
     timeout_ms: int
     tz_for: dict[str, str | None]
+    extra_change_minutes: int = 0
 
 
 def _candidate_hubs(
@@ -596,6 +597,7 @@ async def _fetch_leg(
             from_stop_id=_stop_id(feed_id, frm),
             to_stop_id=_stop_id(feed_id, to),
             session_timezone=ctx.tz_for.get(session.id),
+            extra_change_minutes=ctx.extra_change_minutes,
         )
     except Exception as exc:  # network/OTP error on one leg shouldn't 500 the query
         log.warning(
@@ -742,6 +744,7 @@ async def plan_federated(
     mct_seconds: int = DEFAULT_MCT_SECONDS,
     origin_position: tuple[float, float] | None = None,
     dest_position: tuple[float, float] | None = None,
+    extra_change_minutes: int = 0,
 ) -> list[CanonicalJourney]:
     """Phase-1 single-transfer stitch. Returns ranked stitched journeys.
 
@@ -798,7 +801,12 @@ async def plan_federated(
         return []
     _record_outcome("planned_request_positions" if from_request else "planned_master_positions")
 
-    ctx = _LegContext(coords=coords, timeout_ms=timeout_ms, tz_for=session_timezone_for or {})
+    ctx = _LegContext(
+        coords=coords,
+        timeout_ms=timeout_ms,
+        tz_for=session_timezone_for or {},
+        extra_change_minutes=extra_change_minutes,
+    )
     stitches = await _collect_stitches(
         ctx,
         origin_sessions,

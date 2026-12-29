@@ -12,7 +12,7 @@ each true or false; one left out keeps what MOTIS wrote:
 
 | Setting     | `config.yml`                               | What it costs or gives |
 |-------------|--------------------------------------------|------------------------|
-| `footpaths` | `osr_footpath`                             | Walks between nearby stops computed on the streets (import task `osr_footpath`): a tram stop and a station then connect even when no feed says so. Longer import. |
+| `footpaths` | `osr_footpath`                             | Walks between nearby stops computed on the streets (import task `osr_footpath`). Longer import. The searches do not use them (design document, step 4). |
 | `shapes`    | `timetable.with_shapes`                    | The exact route of each trip from the feeds' shapes, for a map. VIATOR draws none. |
 | `railviz`   | `timetable.railviz`                        | The index of the live map of vehicles (`map/trips`), built at each start of the engine and held in memory. VIATOR does not call it. |
 | `geocoding` | `geocoding` and `reverse_geocoding`        | MOTIS's place search (import tasks `adr`, `adr_extend`). VIATOR's search box asks it for the stops the station list lacks (`app/api/geocode.py`). |
