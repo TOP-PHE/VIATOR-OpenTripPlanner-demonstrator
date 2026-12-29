@@ -102,6 +102,11 @@ exist to feed them.
   the ones the same session beats clearly: another leaves no earlier, arrives no later, and is
   faster by more than one hour for each change the slower one saves. Click it to see them. A
   journey without a change, or with a night train the data marks as one, is never put there.
+- Between two vehicles, a **"Change"** line gives the time between them, the walk in it and what is
+  left: "Change: 7m — 2m to walk, 5m to spare". Read this line rather than the hour the walk ends:
+  MOTIS often places the walk just before the next departure. Under two minutes to spare, the line
+  is red and the card says **"tight change"** with the station. For a change inside one station, the
+  walk is the change time the engine counts there (MOTIS: two minutes when the data gives none).
 - The **flag** on each card (`ALL`, `SUBSET`, `<session>_ONLY`) shows which data sources found
   that journey — useful when several countries' feeds are loaded at once.
 - With side-by-side on and ÖBB as the only reference, VIATOR and ÖBB itineraries that VIATOR

@@ -136,6 +136,9 @@
    feat/hafas-journey-comparison) shares the same `.compare-ref-field`
    layout so both checkboxes line up; the legacy `.compare-ojp-field`
    selector remains as an alias for any sub-page that referenced it. */
+/* The time between two vehicles, above the one it leads to. */
+.change-row { padding: 0.3rem 0; font-size: 0.8rem; color: var(--rail-steel); border-bottom: 1px dotted #eee; }
+.change-tight { color: #b30021; font-weight: 600; }
 .outclassed-trips { margin: .4rem 0 .8rem; }
 .outclassed-trips > summary { cursor: pointer; padding: .4rem 0; color: var(--brand-blue); }
 .outclassed-trips > summary .hint { color: var(--rail-steel); font-size: .85rem; }
@@ -886,11 +889,55 @@ function hubAddBtn(name, lat, lon, stopId) {
     title="Add this station as a hub on the Network Coverage matrix">+ Hub</button>`;
 }
 
+// The changes of a journey: one per pair of consecutive vehicles, with the time
+// between them, the walk in it and what is left (`spare`), in seconds. Read from
+// the vehicles' own times: MOTIS often puts a walk just before the departure it
+// leads to, so where the walk ends says nothing of the margin. A walk before the
+// first vehicle or after the last is no change, nor is a zero minute without a
+// walk (the passenger stays on board). `at` is the leg boarded.
+const NOT_A_VEHICLE = /^(WALK|TRANSFER|BIKE|BICYCLE.*|RENTAL|SCOOTER.*|CAR|CAR_.*)?$/i;
+const TIGHT_CHANGE_S = 120;
+function _changes(legs) {
+  const out = [];
+  let previous = null;
+  let walk = 0;
+  (legs || []).forEach((leg, at) => {
+    if (NOT_A_VEHICLE.test(leg.mode || '')) { walk += leg.duration_seconds || 0; return; }
+    const total = previous ? (Date.parse(leg.departure) - Date.parse(previous.arrival)) / 1000 : NaN;
+    if (Number.isFinite(total) && (total !== 0 || walk > 0)) {
+      out.push({at, total, walk, spare: total - walk});
+    }
+    previous = leg;
+    walk = 0;
+  });
+  return out;
+}
+
+function _spareText(spare) {
+  if (spare < 0) return `${dur(-spare)} too short`;
+  return spare < 60 ? 'no time to spare' : `${dur(spare)} to spare`;
+}
+
+function _changeRowHtml(change) {
+  const walk = change.walk > 0 ? `${dur(change.walk)} to walk, ` : '';
+  const tight = change.spare < TIGHT_CHANGE_S ? ' class="change-tight"' : '';
+  return `<div class="change-row">Change: ${dur(Math.max(0, change.total))} — ${walk}<span${tight}>${_spareText(change.spare)}</span></div>`;
+}
+
+// On a card: the changes with less than two minutes to spare, '' when none.
+function tightChangesHtml(legs) {
+  const tight = _changes(legs).filter(c => c.spare < TIGHT_CHANGE_S);
+  if (!tight.length) return '';
+  const places = tight.map(c => escHTML(legs[c.at].from_name || '—')).join(', ');
+  return `<span class="change-tight">tight change${tight.length === 1 ? '' : 's'}: ${places}</span> · `;
+}
+
 function legsHTML(legs) {
   // One row per leg. Walking is shown as a short hop; transit shows
   // operator badge (v0.1.26) + route name + stops. Admins see a small
   // `+ Hub` button next to each station name (Promote-to-Hub flow).
-  return legs.map(lg => {
+  const changes = new Map(_changes(legs).map(c => [c.at, _changeRowHtml(c)]));
+  return legs.map((lg, i) => {
     const mode = lg.mode || '?';
     const route = lg.route_short_name
       ? `${escHTML(lg.route_short_name)}${lg.route_long_name ? ' <span style="color:var(--rail-steel); font-weight: normal">' + escHTML(lg.route_long_name) + '</span>' : ''}`
@@ -899,7 +946,7 @@ function legsHTML(legs) {
     const toBtn = hubAddBtn(lg.to_name, lg.to_lat, lg.to_lon, lg.to_stop_id);
     const stops = `${escHTML(lg.from_name || '—')}${fromBtn} <span style="color:var(--rail-steel)">→</span> ${escHTML(lg.to_name || '—')}${toBtn}`;
     const op = operatorBadge(lg);
-    return `<div class="leg-row">
+    return `${changes.get(i) || ''}<div class="leg-row">
       <span class="leg-mode ${escHTML(mode)}">${escHTML(mode)}</span>
       <span class="leg-time">${fmtTime(lg.departure)} → ${fmtTime(lg.arrival)}</span>
       <span class="leg-route">${op}${op ? ' ' : ''}${route}</span>
@@ -1014,7 +1061,7 @@ function renderOjpReference(ref) {
       </div>
       <div style="font-size: 0.85rem; color: var(--rail-steel); margin-top: 0.3rem">
         ${escHTML(t.modes || '—')} · ${legCount} leg${legCount === 1 ? '' : 's'} ·
-        <span style="color: var(--brand-blue)">▸ click for leg detail</span>
+        ${tightChangesHtml(t.legs)}<span style="color: var(--brand-blue)">▸ click for leg detail</span>
       </div>
       <div class="legs-detail">${legsHTML(t.legs)}</div>
     </div>`;
@@ -1052,7 +1099,7 @@ function _oebbTripCardHtml(t) {
     </div>
     <div style="font-size: 0.85rem; color: var(--rail-steel); margin-top: 0.3rem">
       ${escHTML(t.modes || '—')} · ${legCount} leg${legCount === 1 ? '' : 's'} ·
-      <span style="color: var(--brand-blue)">▸ click for leg detail</span>
+      ${tightChangesHtml(t.legs)}<span style="color: var(--brand-blue)">▸ click for leg detail</span>
     </div>
     <div class="legs-detail">${legsHTML(t.legs)}</div>
   </div>`;
@@ -1106,7 +1153,7 @@ function renderFederated(trips) {
         ${escHTML(t.modes || '—')} · ${legCount} leg${legCount === 1 ? '' : 's'} ·
         ${nt} transfer${nt === 1 ? '' : 's'} ·
         via <strong>${escHTML(hubs)}</strong> · ${escHTML(sess)} ·
-        <span style="color: var(--brand-blue)">▸ click for leg detail</span>
+        ${tightChangesHtml(t.legs)}<span style="color: var(--brand-blue)">▸ click for leg detail</span>
       </div>
       <div class="legs-detail">${legsHTML(t.legs)}</div>
     </div>`;
@@ -1223,7 +1270,7 @@ function _renderComparisonCell(trip, engine, tripIndex) {
       </div>
       <div style="font-size: 0.8rem; color: var(--rail-steel); margin-top: 0.3rem">
         ${escHTML(bestSid)} · ${legCount} leg${legCount === 1 ? '' : 's'} ·
-        <span style="color: var(--brand-blue)">▸ click for leg detail</span>
+        ${tightChangesHtml(trip.best.legs)}<span style="color: var(--brand-blue)">▸ click for leg detail</span>
       </div>
       <div class="legs-detail">
         ${legsHTML(trip.best.legs)}
@@ -1496,7 +1543,7 @@ function _viatorTripCardHtml(t, i, isDuplicate) {
     <div style="font-size: 0.85rem; color: var(--rail-steel); margin-top: 0.3rem">
       ${t.best.modes || '—'} · ${legCount} leg${legCount===1?'':'s'} ·
       Found in: ${t.found_in_sessions.join(', ')} ·
-      <span style="color: var(--brand-blue)">▸ click for leg detail</span>
+      ${tightChangesHtml(t.best.legs)}<span style="color: var(--brand-blue)">▸ click for leg detail</span>
     </div>
     <div class="legs-detail">
       ${legsHTML(t.best.legs)}

@@ -233,6 +233,12 @@ or false; one left out keeps what MOTIS wrote. The build writes them into `confi
 | `shapes` | `timetable.with_shapes` | Exact route of each trip, for a map. VIATOR draws none. |
 | `railviz` | `timetable.railviz` | Index of the live vehicle map, built at each start of the engine (`src/data.cc`) and held in memory. VIATOR does not call `map/trips`; `map/stops` does not need it. |
 
+**Found 2026-12-29: the searches do not use the walks of `footpaths` yet.** MOTIS keeps them apart
+from the feeds' own transfers (`src/compute_footpaths.cc`, foot profile) and takes them only when a
+search says `useRoutedTransfers=true` (`src/endpoints/routing.cc`); VIATOR's requests do not. Turning
+it on is not a one-word change: a street walk counts its walking time alone, without the feed's
+change time, so it goes with `additionalTransferTime`. To be measured on the live engine first.
+
 A fifth choice, `merge_duplicates` (`timetable.merge_dupes_inter_src`, off in MOTIS), added
 2026-12-25 for the owner's rule on duplicates (single-network files first, from an aggregate only
 what exists nowhere else, so that no timetable is lost). MOTIS applies that rule per trip: two trips
