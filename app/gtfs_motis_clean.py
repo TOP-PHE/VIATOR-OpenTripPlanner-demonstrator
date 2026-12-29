@@ -44,6 +44,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
@@ -167,54 +168,64 @@ def _trim(zin: zipfile.ZipFile, info: zipfile.ZipInfo, out: IO[bytes]) -> int:
     return changed
 
 
+def _members(
+    zin: zipfile.ZipFile,
+    suffixes: str | tuple[str, ...],
+    has: Callable[[zipfile.ZipFile, zipfile.ZipInfo], bool],
+) -> set[str]:
+    return {
+        info.filename
+        for info in zin.infolist()
+        if info.filename.lower().endswith(suffixes) and has(zin, info)
+    }
+
+
 def clean_zip(src: Path, dest: Path) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
     trimmed. Returns None — and leaves `dest` absent — when no member is
     padded (or none could be trimmed), no JSON member starts with a byte
     order mark, the GTFS files are at the zip's root and the feed publishes a
     time to change wherever one is needed."""
+    tmp = dest.with_name(dest.name + ".part")
     with zipfile.ZipFile(src) as zin:
-        padded = {
-            info.filename
-            for info in zin.infolist()
-            if info.filename.lower().endswith(".txt") and _is_padded(zin, info)
-        }
-        marked = {
-            info.filename
-            for info in zin.infolist()
-            if info.filename.lower().endswith(_JSON_SUFFIXES) and _has_bom(zin, info)
-        }
+        padded = _members(zin, ".txt", _is_padded)
+        marked = _members(zin, _JSON_SUFFIXES, _has_bom)
         folder = _gtfs_folder(zin)
         changes = _change_plan(zin, folder)
-        if not padded and not marked and not folder and not changes:
-            return None
         stats = CleanStats(unmarked=sorted(marked), folder=folder, changes=changes)
-        tmp = dest.with_name(dest.name + ".part")
-        if changes and not padded and not marked and not folder:
+        if padded or marked or folder:
+            _rewrite(zin, tmp, padded, stats)
+        elif changes:
             _with_new_transfers(src, tmp, changes)
-            tmp.replace(dest)
-            return stats
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
-            if changes:
-                with zout.open(gtfs_change_times.TRANSFERS, "w", force_zip64=True) as fout:
-                    gtfs_change_times.write(zin, changes, fout, folder)
-            for info in zin.infolist():
-                if folder and info.is_dir() and folder.startswith(info.filename):
-                    continue  # the folder itself: its files are at the root now
-                name = _out_name(info.filename, folder)
-                if changes and name == gtfs_change_times.TRANSFERS:
-                    continue  # written above
-                if info.filename in padded and _trimmed(zin, zout, info, name, stats, dest.parent):
-                    continue
-                with zin.open(info) as raw, zout.open(name, "w", force_zip64=True) as fout:
-                    if info.filename in marked:
-                        raw.read(len(_BOM))
-                    shutil.copyfileobj(raw, fout, _CHUNK)
-    if not stats.members and not stats.unmarked and not stats.folder and not stats.changes:
+        else:
+            return None
+    if not (stats.members or stats.unmarked or stats.folder or stats.changes):
         tmp.unlink(missing_ok=True)
         return None
     tmp.replace(dest)
     return stats
+
+
+def _rewrite(zin: zipfile.ZipFile, tmp: Path, padded: set[str], stats: CleanStats) -> None:
+    """Every member of `zin` in `tmp`, repaired as `stats` says; `stats` gets
+    the members trimmed."""
+    folder = stats.folder
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+        if stats.changes:
+            with zout.open(gtfs_change_times.TRANSFERS, "w", force_zip64=True) as fout:
+                gtfs_change_times.write(zin, stats.changes, fout, folder)
+        for info in zin.infolist():
+            if folder and info.is_dir() and folder.startswith(info.filename):
+                continue  # the folder itself: its files are at the root now
+            name = _out_name(info.filename, folder)
+            if stats.changes and name == gtfs_change_times.TRANSFERS:
+                continue  # written above
+            if info.filename in padded and _trimmed(zin, zout, info, name, stats, tmp.parent):
+                continue
+            with zin.open(info) as raw, zout.open(name, "w", force_zip64=True) as fout:
+                if info.filename in stats.unmarked:
+                    raw.read(len(_BOM))
+                shutil.copyfileobj(raw, fout, _CHUNK)
 
 
 def _with_new_transfers(src: Path, tmp: Path, changes: gtfs_change_times.ChangePlan) -> None:

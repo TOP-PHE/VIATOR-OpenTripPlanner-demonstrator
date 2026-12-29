@@ -105,32 +105,43 @@ def _published_minutes(kind: str, text: str) -> int | None:
     return minutes if minutes > 0 or kind not in ("", "0") else None
 
 
-def plan(zin: zipfile.ZipFile, folder: str = "") -> ChangePlan | None:
-    """What to write in the feed's `transfers.txt`, None when nothing has to change.
-    `folder` is where the zip keeps its GTFS files. Raises csv.Error on a file the
-    csv module cannot read."""
+def _read_published(zin: zipfile.ZipFile, name: str) -> tuple[ChangePlan, dict[str, int]]:
+    """The times the feed's transfers give, and for each stop the shortest one
+    published to another stop."""
     found = ChangePlan()
-    shortest: dict[str, int] = {}  # stop -> shortest time published to another stop
-    for row in _records(zin, folder + TRANSFERS):
+    shortest: dict[str, int] = {}
+    for row in _records(zin, name):
         kind = row.get(_TYPE, "")
-        pair = (row.get(_FROM, ""), row.get(_TO, ""))
         if kind in _NOT_A_CHANGE:
             continue
         minutes = _published_minutes(kind, row.get(_TIME, ""))
         if minutes is None:
             found.blanks += 1
             continue
+        pair = (row.get(_FROM, ""), row.get(_TO, ""))
         found.published[pair] = min(minutes, found.published.get(pair, minutes))
         if pair[0] != pair[1]:
             for stop in pair:
                 shortest[stop] = min(minutes, shortest.get(stop, minutes))
+    return found, shortest
+
+
+def _needs_time(row: dict[str, str], published: dict[Pair, int]) -> bool:
+    """A stop a vehicle calls at, without a time of its own."""
+    stop = row.get("stop_id", "")
+    is_stop = bool(stop) and row.get("location_type", "") not in _NOT_A_STOP
+    return is_stop and (stop, stop) not in published
+
+
+def plan(zin: zipfile.ZipFile, folder: str = "") -> ChangePlan | None:
+    """What to write in the feed's `transfers.txt`, None when nothing has to change.
+    `folder` is where the zip keeps its GTFS files. Raises csv.Error on a file the
+    csv module cannot read."""
+    found, shortest = _read_published(zin, folder + TRANSFERS)
     for row in _records(zin, folder + STOPS):
-        stop = row.get("stop_id", "")
-        if not stop or row.get("location_type", "") in _NOT_A_STOP:
+        if not _needs_time(row, found.published):
             continue
-        if (stop, stop) in found.published:
-            continue
-        station = row.get("parent_station", "")
+        stop, station = row["stop_id"], row.get("parent_station", "")
         of_station = found.published.get((station, station)) if station else None
         minutes = UNPUBLISHED_MINUTES if of_station is None else of_station
         minutes = min(minutes, shortest.get(stop, minutes))
