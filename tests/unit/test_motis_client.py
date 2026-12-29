@@ -37,12 +37,7 @@ def _leg_to_canonical(leg: dict) -> dict:
 
 
 def test_base_url_default_mirrors_otp_per_session_convention():
-    assert _base_url_for("nap-fr-rail", None) == "http://motis-nap-fr-rail:8080"
-
-
-def test_base_url_override_wins_and_strips_trailing_slash():
-    assert _base_url_for("anything", "http://localhost:8081/") == "http://localhost:8081"
-    assert _base_url_for("anything", "http://localhost:8081") == "http://localhost:8081"
+    assert _base_url_for("nap-fr-rail") == "http://motis-nap-fr-rail:8080"
 
 
 # ────────────────────────── _leg_to_canonical ──────────────────────────
@@ -313,9 +308,8 @@ async def test_fetch_journeys_hits_motis_endpoint_with_canonical_params(monkeypa
         to_lon=4.860,
         when=datetime(2026, 6, 1, 8, 0, tzinfo=UTC),
         timeout_ms=5000,
-        base_url="http://localhost:8081",
     )
-    assert seen["url"] == "http://localhost:8081/api/v6/plan"
+    assert seen["url"] == "http://motis-x:8080/api/v6/plan"
     # Coords serialise as "lat,lon" because no stop_id was supplied.
     assert seen["params"]["fromPlace"] == "48.844,2.374"
     assert seen["params"]["toPlace"] == "45.76,4.86"
@@ -352,7 +346,6 @@ async def test_fetch_journeys_ignores_otp_style_stop_ids_and_uses_coords(monkeyp
         # OTP-shaped stop ids the dispatcher will inevitably pass in:
         from_stop_id="RENFE-CERCA:7160000",
         to_stop_id="RENFE-CERCA:7171801",
-        base_url="http://localhost:8081",
     )
     # Coords win — stop_ids are accepted (signature parity) but ignored.
     assert seen["params"]["fromPlace"] == "48.844,2.374"
@@ -381,7 +374,6 @@ async def test_fetch_journeys_localises_naive_when_with_session_timezone(monkeyp
         when=datetime(2026, 6, 1, 8, 0),
         timeout_ms=5000,
         session_timezone="Europe/Paris",
-        base_url="http://localhost:8081",
     )
     # Europe/Paris on 2026-06-01 is CEST (+02:00). The exact tz suffix
     # confirms we localised through session_timezone, not just slapped UTC on.
@@ -406,7 +398,6 @@ async def test_fetch_journeys_unknown_timezone_falls_through_without_raising(mon
         when=datetime(2026, 6, 1, 8, 0),
         timeout_ms=5000,
         session_timezone="Not/A_Real_Zone",
-        base_url="http://localhost:8081",
     )
     # The unknown tz must NOT raise; it logs a warning and the wire `time`
     # ends up naive (no offset). MOTIS treats naive as the server's clock,
@@ -444,7 +435,6 @@ async def test_fetch_journeys_sets_connection_close_header(monkeypatch):
         to_lon=0.0,
         when=datetime(2026, 6, 1, 8, 0, tzinfo=UTC),
         timeout_ms=5000,
-        base_url="http://localhost:8081",
     )
     # Case-insensitive comparison: httpx may pass the value through verbatim,
     # but the value itself is the contract MOTIS reads.
@@ -466,7 +456,6 @@ async def test_fetch_journeys_propagates_http_errors(monkeypatch):
             to_lon=0.0,
             when=datetime(2026, 6, 1, 8, 0, tzinfo=UTC),
             timeout_ms=5000,
-            base_url="http://localhost:8081",
         )
     except httpx.HTTPStatusError:
         return

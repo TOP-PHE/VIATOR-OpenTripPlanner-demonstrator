@@ -28,6 +28,10 @@ loader for … found`). The copy holds that folder's files at the root. Only
 when the zip has exactly one `stops.txt`, not at the root, and no two files
 would then share a name: a zip of several feeds is left as published.
 
+The fourth is not a defect but the owner's rule on changes: where the feed
+publishes no time to change, the copy's `transfers.txt` gives one
+(`gtfs_change_times`). Most feeds need it, so most are copied.
+
 Only the MOTIS build uses the copy (`worker._motis_timetable_path`); the
 inbox keeps the published file, which OTP reads as it is.
 """
@@ -36,6 +40,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import shutil
 import tempfile
 import zipfile
@@ -43,15 +48,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO
 
+from . import gtfs_change_times
+
 # Bumped whenever the output changes, so cached copies are redone.
-CLEANER_VERSION = 3
+CLEANER_VERSION = 4
 
 _CHUNK = 8 * 1024 * 1024
 _PROBE_ROWS = 20
 _BLANKS = " \t"
 _BOM = b"\xef\xbb\xbf"
 _JSON_SUFFIXES = (".geojson", ".json")
-_STOPS = "stops.txt"
+_STOPS = gtfs_change_times.STOPS
 
 
 @dataclass
@@ -61,6 +68,7 @@ class CleanStats:
     failed: list[str] = field(default_factory=list)  # padded, left as published
     unmarked: list[str] = field(default_factory=list)  # JSON members that lost their BOM
     folder: str = ""  # the folder whose files went to the root
+    changes: gtfs_change_times.ChangePlan | None = None  # times to change given
 
     def summary(self) -> str:
         parts = []
@@ -74,7 +82,27 @@ class CleanStats:
             parts.append(f"byte order mark removed from {', '.join(self.unmarked[:4])}")
         if self.folder:
             parts.append(f"files moved out of the folder {self.folder}")
+        if self.changes:
+            parts.append(self.changes.summary())
         return "; ".join(parts)
+
+
+def short_notes(notes: list[str]) -> list[str]:
+    """The build log's notes, the feeds copied only for their times to change
+    told in one line: there are hundreds of them in a multimodal session."""
+    only = re.compile(
+        r"gtfs for MOTIS: \S+ rewritten \(\d+ min to change [^;:]*: (\d+) stops[^;]*\)"
+    )
+    found = [(note, only.fullmatch(note)) for note in notes]
+    stops = [int(match[1]) for _, match in found if match]
+    if len(stops) < 2:
+        return notes
+    line = (
+        f"gtfs for MOTIS: {len(stops)} feeds rewritten only to give "
+        f"{gtfs_change_times.UNPUBLISHED_MINUTES} min to change at the {sum(stops)} stops "
+        "where they publish no time"
+    )
+    return [*(note for note, match in found if not match), line]
 
 
 def _text(raw: IO[bytes]) -> io.TextIOWrapper:
@@ -143,7 +171,8 @@ def clean_zip(src: Path, dest: Path) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
     trimmed. Returns None — and leaves `dest` absent — when no member is
     padded (or none could be trimmed), no JSON member starts with a byte
-    order mark and the GTFS files are at the zip's root."""
+    order mark, the GTFS files are at the zip's root and the feed publishes a
+    time to change wherever one is needed."""
     with zipfile.ZipFile(src) as zin:
         padded = {
             info.filename
@@ -156,26 +185,60 @@ def clean_zip(src: Path, dest: Path) -> CleanStats | None:
             if info.filename.lower().endswith(_JSON_SUFFIXES) and _has_bom(zin, info)
         }
         folder = _gtfs_folder(zin)
-        if not padded and not marked and not folder:
+        changes = _change_plan(zin, folder)
+        if not padded and not marked and not folder and not changes:
             return None
-        stats = CleanStats(unmarked=sorted(marked), folder=folder)
+        stats = CleanStats(unmarked=sorted(marked), folder=folder, changes=changes)
         tmp = dest.with_name(dest.name + ".part")
+        if changes and not padded and not marked and not folder:
+            _with_new_transfers(src, tmp, changes)
+            tmp.replace(dest)
+            return stats
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout:
+            if changes:
+                with zout.open(gtfs_change_times.TRANSFERS, "w", force_zip64=True) as fout:
+                    gtfs_change_times.write(zin, changes, fout, folder)
             for info in zin.infolist():
                 if folder and info.is_dir() and folder.startswith(info.filename):
                     continue  # the folder itself: its files are at the root now
                 name = _out_name(info.filename, folder)
+                if changes and name == gtfs_change_times.TRANSFERS:
+                    continue  # written above
                 if info.filename in padded and _trimmed(zin, zout, info, name, stats, dest.parent):
                     continue
                 with zin.open(info) as raw, zout.open(name, "w", force_zip64=True) as fout:
                     if info.filename in marked:
                         raw.read(len(_BOM))
                     shutil.copyfileobj(raw, fout, _CHUNK)
-    if not stats.members and not stats.unmarked and not stats.folder:
+    if not stats.members and not stats.unmarked and not stats.folder and not stats.changes:
         tmp.unlink(missing_ok=True)
         return None
     tmp.replace(dest)
     return stats
+
+
+def _with_new_transfers(src: Path, tmp: Path, changes: gtfs_change_times.ChangePlan) -> None:
+    """`src` as `tmp` with another `transfers.txt`, nothing else compressed again: a
+    national feed takes a minute and grows by half otherwise. The old member's bytes
+    stay in the file, out of its index."""
+    shutil.copyfile(src, tmp)
+    with (
+        zipfile.ZipFile(tmp, "a", zipfile.ZIP_DEFLATED) as z,
+        tempfile.TemporaryFile(dir=tmp.parent) as spool,
+    ):
+        gtfs_change_times.write(z, changes, spool)
+        spool.seek(0)
+        z.filelist[:] = [i for i in z.filelist if i.filename != gtfs_change_times.TRANSFERS]
+        z.NameToInfo.pop(gtfs_change_times.TRANSFERS, None)
+        with z.open(gtfs_change_times.TRANSFERS, "w", force_zip64=True) as fout:
+            shutil.copyfileobj(spool, fout, _CHUNK)
+
+
+def _change_plan(zin: zipfile.ZipFile, folder: str) -> gtfs_change_times.ChangePlan | None:
+    try:
+        return gtfs_change_times.plan(zin, folder)
+    except csv.Error:  # unreadable as CSV: MOTIS's business, not ours
+        return None
 
 
 def _trimmed(

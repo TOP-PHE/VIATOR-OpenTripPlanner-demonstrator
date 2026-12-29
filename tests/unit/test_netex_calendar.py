@@ -281,8 +281,8 @@ def test_build_reads_the_original_when_nothing_to_convert(
     assert notes == []
     gtfs = tmp_path / "inbox" / "eu19" / "gtfs" / "zou.zip"
     gtfs.parent.mkdir()
-    with zipfile.ZipFile(gtfs, "w") as z:  # a GTFS feed without padded fields
-        z.writestr("stops.txt", "stop_id,stop_name\nS1,Nice\n")
+    with zipfile.ZipFile(gtfs, "w") as z:  # no padded field, no stop without a time to change
+        z.writestr("stops.txt", "stop_id,stop_name,location_type\nS1,Nice,1\n")
     assert (
         worker._motis_timetable_path("eu19", gtfs, motis_root, notes) == "/inbox/eu19/gtfs/zou.zip"
     )

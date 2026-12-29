@@ -213,6 +213,7 @@ app/
 │                                        shared files' base-file name (base_file_name, has_courses, *_day_types);
 │                                        stay-seated links that close a loop over the zip (looping_pairs)
 ├── gtfs_motis_clean.py                  MOTIS's GTFS copy: padded fields trimmed (Renfe Cercanías)
+├── gtfs_change_times.py                 MOTIS's GTFS copy: 4 min to change where the feed publishes none
 ├── zip_offsets.py                       MOTIS's copy of a zip whose index MOTIS's zip reader refuses
 │                                        (DB past 2 GiB); index only rewritten; `python -m app.zip_offsets [<session>]`
 ├── netex_calendar.py                    MOTIS's NeTEx copy: calendars into UicOperatingPeriod + ValidDayBits

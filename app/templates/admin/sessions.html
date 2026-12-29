@@ -497,8 +497,8 @@
               <strong>What MOTIS prepares</strong> — used by the next rebuild. Saved at once.
               <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
                 <input type="checkbox" data-role="motis-setting" data-name="footpaths" data-sid="{{ s.id }}"{% if mi.get('footpaths', false) is sameas true %} checked{% endif %}>
-                <span><strong>Walks between nearby stops</strong> — computed on the streets, so a tram
-                stop and a station connect even when no feed says so. Longer build.</span>
+                <span><strong>Walks between nearby stops</strong> — computed on the streets. The
+                searches do not use them today: leave it off for a shorter build.</span>
               </label>
               <label style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.2rem">
                 <input type="checkbox" data-role="motis-setting" data-name="geocoding" data-sid="{{ s.id }}"{% if mi.get('geocoding', true) is sameas true %} checked{% endif %}>

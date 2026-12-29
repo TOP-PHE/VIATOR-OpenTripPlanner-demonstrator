@@ -1952,8 +1952,9 @@ def run_build_motis(
         # in-container path so MOTIS auto-detects the right loader per
         # file. f.parent.name is "gtfs" or "netex" from the glob above.
         # What MOTIS cannot read is rewritten into a copy under the graphs
-        # volume: NeTEx calendars and files (app/netex_calendar.py), padded
-        # GTFS fields (app/gtfs_motis_clean.py); the inbox keeps the original.
+        # volume: NeTEx calendars and files (app/netex_calendar.py), GTFS files
+        # (app/gtfs_motis_clean.py), which also get a time to change where they
+        # publish none; the inbox keeps the original.
         netex_notes: list[str] = []
         in_container_timetables = [
             _motis_timetable_path(sid, f, motis_root, netex_notes) for f in timetable_files
@@ -2076,7 +2077,7 @@ def run_build_motis(
             + "\n"
             + "".join(
                 f"[viator] {line}\n"
-                for line in netex_notes
+                for line in gtfs_motis_clean.short_notes(netex_notes)
                 + tz_notes
                 + setting_notes
                 + motis_timezones.import_error_lines(staging / "logs" / "tt.txt")

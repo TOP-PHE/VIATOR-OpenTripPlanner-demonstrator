@@ -99,23 +99,20 @@ async def gives_http_answer(url: str, *, timeout_s: float) -> bool:
     return True
 
 
-def _base_url_for(session_id: str, base_url: str | None) -> str:
-    """`base_url` overrides; default mirrors OTP's per-session DNS convention.
+def _base_url_for(session_id: str) -> str:
+    """OTP's per-session DNS convention, for MOTIS.
 
-    The default uses plain HTTP because the MOTIS container is only ever
-    reachable from inside the docker network (same as every other VIATOR
-    session-internal hop — see `otp_client._otp_base`). There is no public TLS
-    surface here.
+    Plain HTTP because the MOTIS container is only ever reachable from inside
+    the docker network (same as every other VIATOR session-internal hop - see
+    `otp_client._otp_base`). There is no public TLS surface here.
     """
-    if base_url is not None:
-        return base_url.rstrip("/")
     return f"{_INTERNAL_SCHEME}://motis-{session_id}:8080"
 
 
 def health_url(session_id: str) -> str:
     """What the coverage runner's engine check asks: GET / of the session's MOTIS,
     the page its container's own health check asks (`sessions_orchestrator`)."""
-    return f"{_base_url_for(session_id, None)}/"
+    return f"{_base_url_for(session_id)}/"
 
 
 async def fetch_journeys(
@@ -132,21 +129,22 @@ async def fetch_journeys(
     from_stop_id: str | None = None,
     to_stop_id: str | None = None,
     session_timezone: str | None = None,
-    base_url: str | None = None,
+    extra_change_minutes: int = 0,
 ) -> tuple[dict[str, Any], list[CanonicalJourney]]:
     """Call MOTIS's `/api/v6/plan`. Returns `(raw_response, trips_for_recorder)`.
 
     Mirrors `otp_client.fetch_journeys` argument-for-argument so the dispatcher
     (Phase 1) can pick the client by `session.engine` without touching the
-    callsite. The `base_url` override is a spike-only convenience for pointing
-    the comparison harness at `http://localhost:8081`; production sessions
-    leave it unset and use the per-session DNS name.
+    callsite.
+
+    `extra_change_minutes` is added by MOTIS to every change between two
+    vehicles; the walks of the returned journeys are given without it.
 
     Raises `httpx.HTTPError` on transport / HTTP failure (caller maps to
     `'error'`, same contract as OTP). A date outside the loaded timetable is
     an HTTP 400 that `timetable_window.from_motis_refusal` recognises (#338).
     """
-    url = f"{_base_url_for(session_id, base_url)}/api/v6/plan"
+    url = f"{_base_url_for(session_id)}/api/v6/plan"
     # MOTIS's `fromPlace`/`toPlace` accept either a coord string or a stop id,
     # BUT the stop id has to match MOTIS's own index format
     # (`<gtfs_feed_id>_<localId>`, e.g. `renfe_60000`) — NOT OTP's
@@ -196,6 +194,8 @@ async def fetch_journeys(
         # a kwarg once Phase 1 needs it.
         "transitModes": ["TRANSIT"],
     }
+    if extra_change_minutes > 0:
+        params["additionalTransferTime"] = extra_change_minutes
 
     # PR-188 — close TCP per-request + granular phase timeouts.
     #
@@ -224,4 +224,6 @@ async def fetch_journeys(
     r.raise_for_status()
     raw: dict[str, Any] = r.json()
 
-    return raw, motis_adapter.journeys_from_plan(raw, session_id=session_id)
+    return raw, motis_adapter.journeys_from_plan(
+        raw, session_id=session_id, extra_change_minutes=extra_change_minutes
+    )

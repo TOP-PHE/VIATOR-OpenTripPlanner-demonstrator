@@ -2709,8 +2709,15 @@ Since this change the build gives MOTIS a **trimmed copy** of such a zip
 padded file loses the spaces around it, other files are copied as they are.
 A file counts as padded when one of its first 20 rows is. The end of the
 rebuild log says `[viator] gtfs for MOTIS: renfe-cerc.zip rewritten (…
-padded fields trimmed in 7 files …)`. A feed without padding goes to MOTIS
-as published, and the inbox keeps Renfe's file as published (OTP reads it).
+padded fields trimmed in 7 files …)`. The inbox keeps Renfe's file as
+published (OTP reads it).
+
+The same copy gives a **time to change where the feed publishes none**
+(`app/gtfs_change_times.py`): four minutes, MOTIS's own two and two to spare.
+A published time is never changed. Nearly every GTFS feed is copied for this;
+the log counts in one line those copied for nothing else: `[viator] gtfs for
+MOTIS: <n> feeds rewritten only to give 4 min to change at the <n> stops where they
+publish no time`. The copies take about as much disk as the feeds.
 
 **A feed whose dates are over** also serves no station, silently. Corsica's
 second feed (`collectivitdec-2`) covered 3–9 March 2026 only. Nothing in
