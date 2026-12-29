@@ -34,6 +34,7 @@ from ..journey.canonical import CanonicalJourney, CanonicalTiming, MatchReason
 from ..journey.canonical.station_resolution import StationResolver, with_resolved_stations
 from ..journey.canonical_adapters.trip_dict import to_trip_dict
 from ..journey.matching import reasons as match_reasons
+from ..journey.outclassed import outclassed_slots
 from ..models import GraphSnapshot, JourneySearch
 from ..models import Session as SessionRow
 from ..models.sessions import SessionState
@@ -968,14 +969,18 @@ async def fanout(
     )
     status = recorded.status
 
-    merged_trips = []
-    for slot in recorded.by_signature.values():
-        merged_trips.append(
-            {
-                **slot,
-                "origin_flag": _origin_flag(slot["found_in_sessions"], sids_in_fanout),
-            }
+    slots = list(recorded.by_signature.values())
+    merged_trips = [
+        {
+            **slot,
+            "origin_flag": _origin_flag(slot["found_in_sessions"], sids_in_fanout),
+            # The page folds these away; they stay in the answer and in the comparisons.
+            "outclassed": outclassed,
+        }
+        for slot, outclassed in zip(
+            slots, outclassed_slots([slot["_journeys"] for slot in slots]), strict=True
         )
+    ]
 
     # v0.1.45 — clip ÖBB HAFAS's paginated results down to VIATOR's own
     # actual result window (not merely its configured search window —
