@@ -164,6 +164,30 @@ jobs:
           fi
           echo "::notice::${TAG} live on https://${VIATOR_HOST}"
 
+      # A step of its own: the version is live whatever this one says. The
+      # smoke above ignores the certificate (`-k`), so the one that expired on
+      # 29 Dec 2026 went unseen through that day's deploy. certbot renews 30
+      # days before the end: under 21 left, its daily run has been failing.
+      - name: Certificate check
+        if: success()
+        timeout-minutes: 2
+        env:
+          VIATOR_HOST: ${{ vars.VIATOR_HOST }}
+          WARN_DAYS: 21
+        run: |
+          if ! refused=$(curl -sS -o /dev/null --max-time 30 "https://${VIATOR_HOST}/healthz/version" 2>&1); then
+            echo "::error::The new version is live, but browsers refuse its certificate. Renew it (admin-guide §5.3). ${refused}"
+            exit 1
+          fi
+          cert=$(openssl s_client -connect "${VIATOR_HOST}:443" -servername "${VIATOR_HOST}" < /dev/null 2> /dev/null | openssl x509)
+          end=$(openssl x509 -noout -enddate <<< "$cert")
+          end="${end#notAfter=}"
+          if openssl x509 -noout -checkend $((WARN_DAYS * 86400)) <<< "$cert" > /dev/null; then
+            echo "Certificate valid until ${end}"
+          else
+            echo "::warning::The certificate ends on ${end} and was not renewed on its own. Renew it (admin-guide §5.3)."
+          fi
+
       - name: Cleanup SSH key
         if: always()
         run: rm -f ~/.ssh/deploy_key

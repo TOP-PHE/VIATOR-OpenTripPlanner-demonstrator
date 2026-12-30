@@ -728,8 +728,24 @@ sudo certbot renew --dry-run | tail -10
 ```
 
 The systemd timer `certbot.timer` runs `renew` daily; actual renewal only
-happens when the cert is within 30 days of expiry. If a renewal fails,
-certbot emails the address you registered with (check inbox, not the VPS).
+happens when the cert is within 30 days of expiry. Do not count on an e-mail
+when it fails. Each deploy checks the certificate after the version is live: the
+job fails when browsers refuse it, and warns when fewer than 21 days are left.
+Between two deploys nothing checks it.
+
+**Expired, or the warning above** (29 Dec 2026: `certbot renew` ran no hook, so
+nginx kept the port: `Could not bind TCP port 80`). Give the hooks on the command line; nginx is down for a few seconds:
+
+```bash
+sudo certbot renew --pre-hook "docker compose -p viator -f /opt/viator/docker/docker-compose.yml stop nginx" --post-hook "docker compose -p viator -f /opt/viator/docker/docker-compose.yml start nginx"
+```
+
+After a success certbot saves them for the next times. Check it: two lines,
+`pre_hook` and `post_hook`, or the next renewal fails the same way.
+
+```bash
+sudo grep hook /etc/letsencrypt/renewal/<your-hostname>.conf
+```
 
 ### 5.4 Logs & health
 
