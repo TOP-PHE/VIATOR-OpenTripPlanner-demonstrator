@@ -908,6 +908,9 @@ function _walkNeeded(from, to) {
 }
 // An engine counts a stop's minimum time to change as a walk. `minimum`: what it
 // counts exceeds the walk itself by two minutes, so the margin is already in it.
+// `published`: the time the railway itself publishes for this change (`asked` seconds,
+// null when it allows no change). It holds the walk and the margin, so `spare` is what
+// is left beyond it. An engine can plan with less.
 function _changes(legs) {
   const out = [];
   let previous = null;
@@ -916,9 +919,15 @@ function _changes(legs) {
     if (NOT_A_VEHICLE.test(leg.mode || '')) { walk += leg.duration_seconds || 0; return; }
     const total = previous ? (Date.parse(leg.departure) - Date.parse(previous.arrival)) / 1000 : NaN;
     if (Number.isFinite(total) && (total !== 0 || walk > 0)) {
-      const needed = _walkNeeded(previous, leg);
-      const minimum = needed !== null && walk - needed >= TIGHT_CHANGE_S;
-      out.push({at, total, walk, spare: total - walk, minimum});
+      const published = leg.change_minimum || null;
+      if (published) {
+        const asked = published.minutes === null ? null : published.minutes * 60;
+        out.push({at, total, asked, by: published.by, spare: total - asked, published: true});
+      } else {
+        const needed = _walkNeeded(previous, leg);
+        const minimum = needed !== null && walk - needed >= TIGHT_CHANGE_S;
+        out.push({at, total, walk, spare: total - walk, minimum});
+      }
     }
     previous = leg;
     walk = 0;
@@ -932,10 +941,22 @@ function _spareText(spare) {
 }
 
 function _isTight(change) {
+  if (change.published) return change.asked === null || change.spare < 0;
   return change.spare < (change.minimum ? 0 : TIGHT_CHANGE_S);
 }
 
+function _publishedChangeText(change) {
+  const by = escHTML(change.by || 'the railway');
+  if (change.asked === null) return `<span class="change-tight">not allowed by ${by}</span>`;
+  const asked = change.asked > 0 ? `${dur(change.asked)} asked by ${by}` : `no minimum for ${by}`;
+  if (change.spare < 0) return `${asked}, <span class="change-tight">${_spareText(change.spare)}</span>`;
+  return change.spare < 60 ? asked : `${asked}, ${_spareText(change.spare)}`;
+}
+
 function _changeRowHtml(change) {
+  if (change.published) {
+    return `<div class="change-row">Change: ${dur(Math.max(0, change.total))} — ${_publishedChangeText(change)}</div>`;
+  }
   if (change.minimum && change.spare >= 0 && change.spare < 60) {
     return `<div class="change-row">Change: ${dur(change.total)} — the minimum time to change here</div>`;
   }

@@ -17,7 +17,14 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session as DbSession
 
-from .. import concurrency, config_service, engine_demand, station_module
+from .. import (
+    concurrency,
+    config_service,
+    engine_demand,
+    ingestion,
+    sncf_change_times,
+    station_module,
+)
 from ..db import get_db
 from ..db_steps import db_step
 from ..journey import (
@@ -767,6 +774,31 @@ def _journey_json(journey: CanonicalJourney) -> dict[str, Any]:
     return journey.model_dump(mode="json")
 
 
+def _change_minimums(
+    session_ids: Iterable[str], journeys: Iterable[CanonicalJourney]
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """By journey id then leg boarded, the time SNCF publishes for that change, from the
+    first session that holds its file: `minutes` is None for a change SNCF does not allow.
+    MOTIS plans with less than some of them (`sncf_change_times`), so the page says it.
+    Reads a file: called in a thread."""
+    inboxes = (ingestion.session_inbox(sid) for sid in session_ids)
+    times = next(filter(None, map(sncf_change_times.times_of, inboxes)), None)
+    if times is None:
+        return {}
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    for journey in journeys:
+        changes = {
+            str(leg): {
+                "minutes": None if minutes == sncf_change_times.FORBIDDEN else minutes,
+                "by": sncf_change_times.PUBLISHER,
+            }
+            for leg, minutes in sncf_change_times.minimums_of(journey, times).items()
+        }
+        if changes:
+            found[journey.id] = changes
+    return found
+
+
 def _instant_json(timing: CanonicalTiming | None) -> str | None:
     """A time as the journey JSON writes it (UTC, `…Z`)."""
     return timing.model_dump(mode="json")["timetabled"] if timing is not None else None
@@ -1054,6 +1086,11 @@ async def fanout(
     # `trips`, since each spans 2+ sessions and a hub.
     if federated_trips:
         response["federated_trips"] = [_journey_json(j) for j in federated_trips]
+    change_minimums = await asyncio.to_thread(
+        _change_minimums, sids_in_fanout, [slot["best"] for slot in merged_trips] + federated_trips
+    )
+    if change_minimums:
+        response["change_minimums"] = change_minimums
     return response
 
 

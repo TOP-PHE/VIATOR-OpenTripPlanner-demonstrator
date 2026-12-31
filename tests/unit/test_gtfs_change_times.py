@@ -154,7 +154,7 @@ def test_a_padded_feed_kept_in_a_folder_gets_its_times_too(tmp_path):
 
 
 def test_a_file_csv_cannot_read_is_left_as_published(tmp_path, monkeypatch):
-    def refuse(_zin: zipfile.ZipFile, _folder: str) -> None:
+    def refuse(_zin: zipfile.ZipFile, *_args: object) -> None:
         raise csv.Error("field larger than field limit (131072)")
 
     monkeypatch.setattr(ct, "plan", refuse)

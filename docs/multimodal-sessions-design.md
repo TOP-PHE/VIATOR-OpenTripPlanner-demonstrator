@@ -462,6 +462,46 @@ red. Three trips of one morning do not prove it elsewhere.
 - Street walks stay off: they replace the feed's change time by a shorter one, and VIATOR may
   lengthen a provider's change time, never shorten it.
 
+### SNCF's own times (code of 2026-12-31, not built on the server yet)
+
+SNCF's TGV, Intercités and TER feed has an empty `transfers.txt`; the times are in a data set of
+their own, "Temps de correspondance minimaux", regenerated every day. A provider's **MCT URL** names
+the file (the list generated from the NAP fills it for SNCF), a refresh stores it, and
+`app/sncf_change_times.py` reads it for two uses.
+
+**The Journey page** compares each change between two SNCF trains or coaches with SNCF's exact time:
+"Change: 8m — 15m asked by SNCF, 7m too short", in red. A change SNCF does not allow is red too.
+
+**The MOTIS build** writes the times in its copy of the feed, where the feed itself gives none. The
+engine cannot be given all of them:
+
+| What SNCF publishes | What MOTIS gets | Why |
+|---|---|---|
+| Several times for one station (Paris Gare de Lyon: 15 minutes between trains, 5 from a train to a coach) | At the stop, the smallest; between two stops of the station, the time asked there | A stop has one time, and it is also the least any walk from it takes. With 15, the metro would be 15 minutes away |
+| 15 minutes or more | 10 at most at a stop, 14 between two stops | MOTIS drops a walk of 15 minutes or more: the stop would lose every change to another stop |
+| Two times, train to coach and coach to train (usually 5 and 10) | The longer, both ways | One walk has one time. VIATOR may lengthen a published time, never shorten it |
+| A change not allowed (9 stations) | An ordinary time | MOTIS has no way to say it |
+
+Not read: 188 rows by carrier, nearly all abroad, and 168 pairs of trains with their dates.
+
+Measured on the development machine, with SNCF's file of 2026-12-31 and its feed of September 2026:
+
+- 5,308 of SNCF's 5,364 stops get a time of 3 to 10 minutes (5 for 5,077 of them); the other 56 ask
+  for two or less, MOTIS's own. 1,924 pairs of stops get one. Reading the file takes 2.5 s.
+- One day of the feed, 88,000 first changes between two SNCF vehicles, the engine's rules replayed:
+
+| | 4 minutes everywhere | SNCF's times |
+|---|---|---|
+| Proposed with less than SNCF asks | 9.1 % | 1.5 % |
+| Not proposed although SNCF allows it | 0.6 % | 0.6 % |
+
+The 1.5 % left are the ones the page shows in red. Most of the last 0.6 % are changes from a train to a
+coach, held at 10 minutes where SNCF asks 5. The metro stops around Montparnasse, Gare de Lyon and
+Gare du Nord stay within reach (engine's walk rules replayed, not a build).
+
+To use it on a session made before: put the file's address in the SNCF provider's MCT URL, refresh
+that provider, rebuild. The page follows from the refresh, the engine from the build.
+
 ## 6. Open points
 
 1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
@@ -472,7 +512,8 @@ red. Three trips of one morning do not prove it elsewhere.
 4. ~~Licences.~~ Decided by the owner, 2026-12-25: a licence never leaves a feed out, VIATOR being
    a proof of concept and not a commercial product. The list still shows each feed's licence.
 5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Where a GTFS feed
-   gives none, the build writes 4 minutes (§5). SNCF publishes its own in a separate file, not read
-   yet: French stations have the 4 minutes until then.
+   gives none, the build writes 4 minutes (§5), or SNCF's own times at SNCF's stops. Raising
+   MOTIS's longest walk (`timetable.max_footpath_length`, 15 minutes) would let it hold SNCF's long
+   times in full; what that costs a build is not measured.
 6. The OSM extract must keep footpaths in cities; the `rail-focused` filter was built for OTP and is
    not meant for this.

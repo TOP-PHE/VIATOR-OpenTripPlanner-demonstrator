@@ -65,7 +65,7 @@ def _rows(z: zipfile.ZipFile, name: str) -> list[dict[str, str]]:
 def _no_change_times(monkeypatch: pytest.MonkeyPatch) -> None:
     """The repairs alone: the times to change, which nearly every feed gets, have
     their own tests (test_gtfs_change_times.py)."""
-    monkeypatch.setattr(gc, "_change_plan", lambda _zin, _folder: None)
+    monkeypatch.setattr(gc, "_change_plan", lambda *_args: None)
 
 
 def test_renfes_padded_fields_are_trimmed(tmp_path: Path) -> None:

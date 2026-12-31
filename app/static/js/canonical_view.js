@@ -22,6 +22,8 @@
  *                        daylight saving and midnight change nothing; null without a ride)
  *   published_name       a ride's label as the source shows it (ÖBB `RJ 1141`)
  *   from_stop, to_stop   the stop place of a leg end as received (its codes), or null
+ *   change_minimum       the time a railway publishes for the change before this ride,
+ *                        {minutes, by}; minutes null when it allows no change; else absent
  *
  * `_canonical` keeps the journey as received: the JSON inspector shows it (design D3: the
  * engines' raw answers are no longer sent to the page).
@@ -37,19 +39,19 @@
   }
 
   function coord(end, key) {
-    return end && end.position ? end.position[key] : null;
+    return end?.position ? end.position[key] : null;
   }
 
   function stopRef(end) {
-    return end && end.stop_place ? end.stop_place.ref : null;
+    return end?.stop_place ? end.stop_place.ref : null;
   }
 
   function providerOf(journey) {
-    return journey && journey.source ? journey.source.provider : null;
+    return journey?.source ? journey.source.provider : null;
   }
 
   function feedOf(service, journey) {
-    if (service && service.feed) return service.feed;
+    if (service?.feed) return service.feed;
     return REFERENCE_LABEL[providerOf(journey)] || null;
   }
 
@@ -66,7 +68,7 @@
     const category = service.product_category;
     const published = service.published_name;
     const extraLabel = published && published !== serviceLabel(service) ? published : null;
-    return service.route_long_name || extraLabel || (category && category.name) || null;
+    return service.route_long_name || extraLabel || category?.name || null;
   }
 
   function legMode(canonicalLeg) {
@@ -78,7 +80,7 @@
 
   function end(prefix, place) {
     const out = {};
-    out[prefix + '_name'] = (place && place.name) || null;
+    out[prefix + '_name'] = place?.name || null;
     out[prefix + '_lat'] = coord(place, 'lat');
     out[prefix + '_lon'] = coord(place, 'lon');
     out[prefix + '_stop_id'] = stopRef(place);
@@ -86,7 +88,12 @@
   }
 
   function stopOf(place) {
-    return place && place.stop_place ? place.stop_place : null;
+    return place?.stop_place || null;
+  }
+
+  // The order of `sort()` alone, for values that all differ.
+  function byText(a, b) {
+    return a < b ? -1 : 1;
   }
 
   // Seconds between two instants as the API writes them (…Z), or null.
@@ -98,36 +105,32 @@
 
   function leg(canonicalLeg, journey) {
     const service = canonicalLeg.service || null;
-    const operator = service && service.operator ? service.operator : null;
-    return Object.assign(
-      {
-        kind: canonicalLeg.kind,
-        mode: legMode(canonicalLeg),
-        departure: instant(canonicalLeg.departure),
-        arrival: instant(canonicalLeg.arrival),
-        duration_seconds: canonicalLeg.duration_seconds,
-        distance_meters: canonicalLeg.distance_meters || 0,
-      },
-      end('from', canonicalLeg.origin),
-      end('to', canonicalLeg.destination),
-      {
-        route_short_name: service ? serviceLabel(service) : null,
-        route_long_name: service ? longName(service) : null,
-        agency_name: operator ? operator.name || null : null,
-        agency_id: operator ? operator.ref || null : null,
-        feed_id: feedOf(service, journey),
-        trip_headsign: service ? service.destination_text || null : null,
-        published_name: service ? service.published_name || null : null,
-        from_stop: stopOf(canonicalLeg.origin),
-        to_stop: stopOf(canonicalLeg.destination),
-      }
-    );
+    const operator = service?.operator || null;
+    return {
+      kind: canonicalLeg.kind,
+      mode: legMode(canonicalLeg),
+      departure: instant(canonicalLeg.departure),
+      arrival: instant(canonicalLeg.arrival),
+      duration_seconds: canonicalLeg.duration_seconds,
+      distance_meters: canonicalLeg.distance_meters || 0,
+      ...end('from', canonicalLeg.origin),
+      ...end('to', canonicalLeg.destination),
+      route_short_name: service ? serviceLabel(service) : null,
+      route_long_name: service ? longName(service) : null,
+      agency_name: operator ? operator.name || null : null,
+      agency_id: operator ? operator.ref || null : null,
+      feed_id: feedOf(service, journey),
+      trip_headsign: service ? service.destination_text || null : null,
+      published_name: service ? service.published_name || null : null,
+      from_stop: stopOf(canonicalLeg.origin),
+      to_stop: stopOf(canonicalLeg.destination),
+    };
   }
 
   function journey(canonical) {
     if (!canonical) return canonical;
     const rides = (canonical.legs || []).filter((l) => l.kind === 'timed');
-    const families = rides.map((l) => l.service && l.service.mode).filter(Boolean);
+    const families = rides.map((l) => l.service?.mode).filter(Boolean);
     const source = canonical.source || {};
     const ridesDeparture = rides.length ? instant(rides[0].departure) : null;
     const ridesArrival = rides.length ? instant(rides[rides.length - 1].arrival) : null;
@@ -141,7 +144,7 @@
           : canonical.source_transfer_count,
       departure_at: instant(canonical.departure) || '',
       arrival_at: instant(canonical.arrival) || '',
-      modes: Array.from(new Set(families)).sort().join(','),
+      modes: Array.from(new Set(families)).sort(byText).join(','),
       legs: (canonical.legs || []).map((l) => leg(l, canonical)),
       first_transit_leg_departure_utc: rides.length ? instant(rides[0].departure) : null,
       rides_departure: ridesDeparture,
@@ -163,18 +166,27 @@
       if (tags[canonical.id]) view.comparison = tags[canonical.id];
       return view;
     });
-    return Object.assign({}, answer, { trips: trips });
+    return { ...answer, trips: trips };
+  }
+
+  // A journey's display model, each ride with the published time of the change before it
+  // (`change_minimums`, by journey id then leg number).
+  function withMinimums(view, minimums) {
+    const changes = minimums?.[view?.id] || {};
+    Object.keys(changes).forEach((at) => {
+      if (view.legs[at]) view.legs[at].change_minimum = changes[at];
+    });
+    return view;
   }
 
   // The fanout answer with every journey as a display model; everything else as received.
   function fromFanout(payload) {
-    const out = Object.assign({}, payload);
-    out.trips = (payload.trips || []).map((slot) =>
-      Object.assign({}, slot, { best: journey(slot.best) })
-    );
+    const out = { ...payload };
+    const view = (canonical) => withMinimums(journey(canonical), payload.change_minimums);
+    out.trips = (payload.trips || []).map((slot) => ({ ...slot, best: view(slot.best) }));
     if (payload.ojp_reference) out.ojp_reference = reference(payload.ojp_reference);
     if (payload.hafas_reference) out.hafas_reference = reference(payload.hafas_reference);
-    if (payload.federated_trips) out.federated_trips = payload.federated_trips.map(journey);
+    if (payload.federated_trips) out.federated_trips = payload.federated_trips.map(view);
     return out;
   }
 

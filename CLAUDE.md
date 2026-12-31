@@ -214,6 +214,8 @@ app/
 │                                        stay-seated links that close a loop over the zip (looping_pairs)
 ├── gtfs_motis_clean.py                  MOTIS's GTFS copy: padded fields trimmed (Renfe Cercanías)
 ├── gtfs_change_times.py                 MOTIS's GTFS copy: 4 min to change where the feed publishes none
+├── sncf_change_times.py                 SNCF's own times to change (its file apart, a provider's `mct_url`): given to
+│                                        MOTIS in that copy within its limits, exact on /journey (`change_minimums`)
 ├── zip_offsets.py                       MOTIS's copy of a zip whose index MOTIS's zip reader refuses
 │                                        (DB past 2 GiB); index only rewritten; `python -m app.zip_offsets [<session>]`
 ├── netex_calendar.py                    MOTIS's NeTEx copy: calendars into UicOperatingPeriod + ValidDayBits
