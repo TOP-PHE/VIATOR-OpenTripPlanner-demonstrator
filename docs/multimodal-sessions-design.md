@@ -199,7 +199,7 @@ stage is reported by name. Restarting from the failed stage depends on the test 
   reason, and the log ends with their list. The feed stays in the session: the next build tries it
   again, so each rebuild pays for finding it again.
 - Measured on the server, France + Switzerland, 27 Dec 2026: the first complete staged build, see
-  §5. Over four builds stage `osr` took 4 min 43 s to 6 min 33 s and held 13.3 to 18.0 GiB at
+  §5. Over five builds stage `osr` took 4 min 43 s to 6 min 58 s and held 13.3 to 18.0 GiB at
   most: the figure is a 5 s sample, to read as an order of magnitude.
 
 Not done:
@@ -366,19 +366,20 @@ France and Switzerland merged into one file (5.4 GB). Settings: walks between st
 search on, shapes off, live map index off, merging of duplicate trips on. Max-memory build, in
 stages.
 
-| Stage | Time | Most memory held |
-|---|---|---|
-| `osr` (streets) | 5 min 12 s | 18.0 GiB |
-| `tt` (timetables) | 4 min 04 s | 6.3 GiB |
-| `matches` | 57 s | 5.6 GiB |
-| `osr_footpath` (walks between stops) | 2 min 57 s | 21.5 GiB |
-| `adr` (place search) | 7 min 20 s | 9.7 GiB |
-| `adr_extend` | 41 s | 6.5 GiB |
-| All stages | 21 min 25 s | 21.5 GiB |
+| Stage | Time | Most memory held | Second build, 2026-12-31 (v0.1.46.26) |
+|---|---|---|---|
+| `osr` (streets) | 5 min 12 s | 18.0 GiB | 6 min 58 s · 17.9 GiB |
+| `tt` (timetables) | 4 min 04 s | 6.3 GiB | 4 min 29 s · 6.1 GiB |
+| `matches` | 57 s | 5.6 GiB | 1 min 21 s · 5.5 GiB |
+| `osr_footpath` (walks between stops) | 2 min 57 s | 21.5 GiB | 3 min 30 s · 19.6 GiB |
+| `adr` (place search) | 7 min 20 s | 9.7 GiB | 11 min 15 s · 9.4 GiB |
+| `adr_extend` | 41 s | 6.5 GiB | 43 s · 6.3 GiB |
+| All stages | 21 min 25 s | 21.5 GiB | 28 min 33 s · 19.6 GiB |
 
-The running engine held 6.1 GiB a quarter of an hour after its start, before any search; the six
-engines of the server then held about 46 GiB of 94. MOTIS reads part of its files when used, so
-the figure in use may be higher: not measured yet. Size on disk: not measured.
+The second build had the change times below; why every stage took longer is not known. The running
+engine held 6.1 GiB a quarter of an hour after its first start, before any search; the six engines
+of the server then held about 46 GiB of 94. On 2026-12-31, right after three searches of twelve
+journeys, it held 5.2 GiB. Size on disk: not measured.
 
 Outcome: **the first row**. It fits with the other sessions running, and neither step 5 nor
 step 6 is needed for this target. What costs memory is the streets, not the timetables: 489
@@ -390,8 +391,8 @@ Three repairs were needed before MOTIS loaded every feed, each found by a build 
 - an agency with no time zone (the dataset now gets its provider's country zone as default);
 - GTFS files kept in a folder of the zip (3 feeds).
 
-Not looked at yet: the quality of the answers (walks between a tram stop and a station,
-cross-border trips, how many duplicate trips were merged and how many remain).
+Looked at since: a door-to-door trip across the border (La Rochelle to Bern) and its changes, below.
+Not looked at yet: how many duplicate trips were merged and how many remain.
 
 ### Time to change, measured 2026-12-29 (v0.1.46.25)
 
@@ -423,7 +424,7 @@ copy the build makes for MOTIS (`app/gtfs_change_times.py`):
 | A guaranteed connection (type 1) without a time | As published. The provider holds the second vehicle: in the Swiss feed 11,456 of 13,581 leave the minute the first arrives |
 
 Tried on feeds of the national access points (files of 2026 kept on the development machine, not the
-server's; not yet on a live engine). No published time was changed:
+server's). No published time was changed:
 
 | Feed | Stops given a time | Time to make the copy |
 |---|---|---|
@@ -433,22 +434,40 @@ server's; not yet on a live engine). No published time was changed:
 | Auvergne-Rhône-Alpes | 30,596, and 37,695 rows without a time | 2 s |
 | TER Hauts-de-France (publishes all) | 0, no copy | under 1 s |
 
+**On the live engine, 2026-12-31** (v0.1.46.26, `fr-ch-all-motis` built again): 403 feeds copied only
+for this, 445,307 stops given a time in them; the feeds also copied for another repair come on top.
+The same three searches:
+
+| | La Rochelle → Bern | Lyon → Grenoble | Basel → Interlaken |
+|---|---|---|---|
+| Changes under 4 minutes / all | 0 / 63 | 0 / 26 | 0 / 7 |
+| Fastest · median journey, before | 491 · 873 | 161 · 164 | 125 · 128 |
+| Fastest · median journey, with the rule | 501 · 879 | 163 · 164 | 125 · 128 |
+| Shown in red on the Journey page | 11 | 1 | 0 |
+
+The journeys last as long as with two minutes added to every change, and published times are kept.
+The 12 in red are all walks between two different stops, 240 to 650 m apart, with less than two
+minutes to spare: MOTIS counts 4 to 13 minutes for them, so a minimum of 4 changes nothing. They stay
+as they are.
+"Red" is not the "tight" of the table above: a change that keeps the stop's own minimum time is not
+red. Three trips of one morning do not prove it elsewhere.
+
 - It takes effect at the next build of a session, for its GTFS feeds. Nearly every GTFS feed is now
   copied: `graphs/motis/<sid>/_gtfs/` takes about as much disk as the feeds themselves.
 - NeTEx feeds get nothing: MOTIS reads no change time from them. `MOTIS_EXTRA_CHANGE_MINUTES`
   (`additionalTransferTime`, 0 by default) adds minutes to every change of a search, published ones
   included, for the Journey page, its replay and the federated planner, not for coverage runs.
-- A walk longer than 4 minutes between two stops gets no time to spare (Montparnasse to
-  Sèvres-Lecourbe, 14 minutes). The Journey page shows it in red.
+- A walk longer than 4 minutes between two stops gets no time to spare (Montparnasse to Pasteur,
+  12 minutes for 584 m). The Journey page shows it in red.
 - Street walks stay off: they replace the feed's change time by a shorter one, and VIATOR may
   lengthen a provider's change time, never shorten it.
 
 ## 6. Open points
 
 1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
-   build, 6.1 GiB for the engine at rest.
+   build, 6.1 GiB for the engine at rest, 5.2 GiB after searches.
 2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
-   source of 2.11.2); a first staged build on the server will confirm it.
+   source of 2.11.2). Two staged builds have finished on the server, neither with a stage to run again.
 3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
 4. ~~Licences.~~ Decided by the owner, 2026-12-25: a licence never leaves a feed out, VIATOR being
    a proof of concept and not a commercial product. The list still shows each feed's licence.
