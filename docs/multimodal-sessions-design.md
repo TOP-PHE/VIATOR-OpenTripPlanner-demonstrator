@@ -134,6 +134,9 @@ Done:
   untick what is not wanted, "Add the ticked feeds" (same route, `preview: false` and the ticked
   provider ids). Adding validates, marks the sources as changed and writes an audit entry as the
   NAP import does; nothing is downloaded before "Refresh providers". Platform administrators only.
+- Such a session holds hundreds of providers, so the list has a search box: it keeps the providers
+  whose name or id holds every word typed (accents and capitals do not matter), and each title line
+  shows the id beside the name. The search only hides lines: "Save config" still saves every provider.
 
 Measured on the French catalogue of 2026-12-24, France + Switzerland, every group:
 
@@ -149,7 +152,7 @@ Measured on the French catalogue of 2026-12-24, France + Switzerland, every grou
 All 495 generated providers pass the session configuration check (`normalize_providers`).
 
 **Germany, 2026-12-31.** DELFI publishes one GTFS for the whole country and every mode, each week.
-The file of 28 December, read over the network and not built yet:
+The file of 28 December, read over the network:
 
 | | |
 |---|---|
@@ -159,9 +162,7 @@ The file of 28 December, read over the network and not built yet:
 | Times to change published | 1.05 million pairs, mostly 3 minutes |
 | Repairs needed for MOTIS | none (no padded field, no folder, no byte order mark) |
 
-A France + Switzerland + Germany session needs a merged OSM file of about 10.6 GB, against 5.7.
-Streets were the heaviest part of the first build (§5), so its memory should come near twice as much,
-about 40 GiB, and the engine near 12 GiB. These two are estimates: the build has to be measured.
+Built with France and Switzerland the same day: measures in §5.
 
 Left:
 
@@ -400,6 +401,47 @@ Outcome: **the first row**. It fits with the other sessions running, and neither
 step 6 is needed for this target. What costs memory is the streets, not the timetables: 489
 feeds of every mode hold 6.3 GiB at most. More countries will weigh by their OSM file first.
 
+### France + Switzerland + Germany, 2026-12-31 (v0.1.46.28)
+
+The same session with Germany's feed added and the OSM files of the three countries merged (10.8 GB).
+Same settings. Two builds ran one after the other. The first started before the German feed was
+downloaded: it had the three countries' streets, but the timetables of France and Switzerland only.
+
+| Stage | All three countries | Streets of three, timetables of two |
+|---|---|---|
+| `osr` | 10 min 24 s · 22.0 GiB | 11 min 44 s · 21.9 GiB |
+| `tt` | 6 min 08 s · 8.6 GiB | 4 min 09 s · 5.9 GiB |
+| `matches` | 1 min 51 s · 9.0 GiB | 1 min 31 s · 7.0 GiB |
+| `osr_footpath` | 4 min 24 s · 23.4 GiB | 3 min 45 s · 21.0 GiB |
+| `adr` | 17 min 34 s · 17.0 GiB | 17 min 44 s · 16.8 GiB |
+| `adr_extend` | 1 min 17 s · 11.5 GiB | 5 min 47 s · 13.5 GiB |
+| `remaining` | 4 s | 5 min 50 s · 30.6 GiB |
+| All stages | 41 min 54 s · 23.4 GiB | 50 min 55 s · 30.6 GiB |
+
+Why `remaining`, a few seconds in every other build, was the heaviest stage of the first one is not
+known. A provider refresh was replacing timetable files during that build. Until it is explained,
+30.6 GiB is the figure to plan with.
+
+The engine held 8.9 GiB after its start, before any search, and the six engines of the server 49 GiB
+of 94. Before the build, 40 GiB for the build and 12 GiB for the engine had been estimated from the
+size of the files: with an OSM file twice as large, `osr` and `osr_footpath` hold a tenth to a quarter
+more, not twice as much.
+
+Three searches asked of the engine right after (Tuesday 5 January 2027, 8:00, a window of four
+hours, five journeys):
+
+| From, to | Time to answer | Fastest journey |
+|---|---|---|
+| Strasbourg, Berlin | 12.2 s | 6 h 22: tram, direct high-speed train, S-Bahn, U-Bahn |
+| Freiburg, Basel | 3.7 s | 51 min: high-speed train, tram |
+| La Rochelle, Bern | 10.1 s | 8 h 54: bus, train, metro, train, train, bus |
+
+A journey goes from one country's feed to the next. Two of the three answers took more than 10 s,
+the default time the Journey page gives a search (`FANOUT_TIMEOUT_MS`), and the page asks for more
+(six hours, twelve journeys): a session of this size needs a higher value.
+
+### Repairs the feeds needed
+
 Three repairs were needed before MOTIS loaded every feed, each found by a build that stopped:
 
 - a GTFS-Flex `locations.geojson` starting with a byte order mark (2 feeds);
@@ -477,7 +519,7 @@ red. Three trips of one morning do not prove it elsewhere.
 - Street walks stay off: they replace the feed's change time by a shorter one, and VIATOR may
   lengthen a provider's change time, never shorten it.
 
-### SNCF's own times (code of 2026-12-31, not built on the server yet)
+### SNCF's own times (code and first build of 2026-12-31)
 
 SNCF's TGV, Intercités and TER feed has an empty `transfers.txt`; the times are in a data set of
 their own, "Temps de correspondance minimaux", regenerated every day. A provider's **MCT URL** names
@@ -502,7 +544,8 @@ Not read: 188 rows by carrier, nearly all abroad, and 168 pairs of trains with t
 Measured on the development machine, with SNCF's file of 2026-12-31 and its feed of September 2026:
 
 - 5,308 of SNCF's 5,364 stops get a time of 3 to 10 minutes (5 for 5,077 of them); the other 56 ask
-  for two or less, MOTIS's own. 1,924 pairs of stops get one. Reading the file takes 2.5 s.
+  for two or less, MOTIS's own. 1,924 pairs of stops get one. Reading the file takes 2.5 s. The
+  first build on the server, with SNCF's feed of the day: 5,166 stops and 1,921 pairs.
 - One day of the feed, 88,000 first changes between two SNCF vehicles, the engine's rules replayed:
 
 | | 4 minutes everywhere | SNCF's times |
@@ -520,7 +563,8 @@ that provider, rebuild. The page follows from the refresh, the engine from the b
 ## 6. Open points
 
 1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
-   build, 6.1 GiB for the engine at rest, 5.2 GiB after searches.
+   build, 6.1 GiB for the engine at rest, 5.2 GiB after searches. With Germany, 2026-12-31: 23.4 and
+   30.6 GiB over two builds, 8.9 GiB for the engine at rest.
 2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
    source of 2.11.2). Two staged builds have finished on the server, neither with a stage to run again.
 3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
