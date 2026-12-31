@@ -55,8 +55,8 @@ REASON_TEXTS: Final[dict[str, str]] = {
 
 # ───────────────────────── national feeds outside France ─────────────────────────
 
-# One feed carrying the whole country, every mode. The Swiss GTFS is preferred
-# to the Swiss NeTEx here: MOTIS reads transfer times from GTFS only.
+# One feed carrying the whole country, every mode. Where a country publishes both, its
+# GTFS is preferred to its NeTEx here: MOTIS reads transfer times from GTFS only.
 NATIONAL_FEEDS: Final[dict[str, dict[str, Any]]] = {
     "CH": {
         "id": "CHGTFS",
@@ -71,6 +71,24 @@ NATIONAL_FEEDS: Final[dict[str, dict[str, Any]]] = {
                     "https://data.opentransportdata.swiss/dataset/"
                     "timetable-{timetable_year}-gtfs2020/permalink"
                 ),
+            },
+        },
+    },
+    # DELFI's file, a new one each week under its date.
+    "DE": {
+        "id": "DEGTFS",
+        "label": "Germany: national timetable, all modes (GTFS)",
+        "groups": modes.ALL_GROUPS,
+        "timetable": {
+            "format": "gtfs",
+            "source": "nap",
+            "resolver": {
+                "type": "dated",
+                "url": (
+                    "https://www.opendata-oepnv.de/fileadmin/datasets/delfi/"
+                    "{date}_fahrplaene_gesamtdeutschland_gtfs.zip"
+                ),
+                "max_days_back": 21,
             },
         },
     },

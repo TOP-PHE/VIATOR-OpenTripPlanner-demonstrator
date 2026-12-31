@@ -157,7 +157,7 @@ def test_options(client: TestClient, admin: dict[str, str], session: str) -> Non
     r = client.get(_URL, headers=admin)
     assert r.status_code == 200, r.text
     assert r.json() == {
-        "countries": ["CH", "FR"],
+        "countries": ["CH", "DE", "FR"],
         "groups": ["rail", "urban", "bus", "ferry", "lift", "air", "other"],
     }
 
@@ -192,7 +192,7 @@ def test_preview_by_mode(client: TestClient, admin: dict[str, str], session: str
     assert kept == ["TDG11"]
 
 
-@pytest.mark.parametrize("body", [{"countries": ["DE"]}, {"countries": ["FR"], "modes": ["metro"]}])
+@pytest.mark.parametrize("body", [{"countries": ["IT"]}, {"countries": ["FR"], "modes": ["metro"]}])
 def test_a_country_or_mode_that_cannot_be_generated_is_refused(
     client: TestClient, admin: dict[str, str], session: str, body: dict[str, Any]
 ) -> None:
