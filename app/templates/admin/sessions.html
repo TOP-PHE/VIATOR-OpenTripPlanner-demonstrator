@@ -160,9 +160,13 @@
                    providers from a NAP bulk-import and you want to hunt one
                    specific row without scrolling through expanded forms. #}
                 <div class="providers-toolbar" data-role="providers-toolbar" hidden>
-                  <button type="button" class="secondary" data-action="expand-all-providers" title="Open every provider card">▾ Expand all</button>
+                  <button type="button" class="secondary" data-action="expand-all-providers" title="Open every provider card shown">▾ Expand all</button>
                   <button type="button" class="secondary" data-action="collapse-all-providers" title="Close every provider card">▸ Collapse all</button>
-                  <span class="hint" data-role="providers-count" style="margin-left: auto; align-self: center"></span>
+                  {# No `name`: the search is not part of the saved configuration. #}
+                  <input type="search" data-role="providers-search" autocomplete="off"
+                         placeholder="Find a provider: name or id" aria-label="Find a provider"
+                         title="Shows the providers whose name or id holds every word typed. Save config still saves them all.">
+                  <span class="hint" data-role="providers-count" role="status" style="margin-left: auto; align-self: center"></span>
                 </div>
                 <div data-role="providers-rows"></div>
                 <div style="margin-top: 0.5rem; display: flex; gap: 0.5rem; flex-wrap: wrap">
@@ -633,8 +637,11 @@
      providers; revealed via JS when populateProvidersList runs with N>=1. */
   .providers-toolbar { display: flex; gap: 0.4rem; margin-bottom: 0.4rem; align-items: center; }
   .providers-toolbar[hidden] { display: none; }
-  .providers-toolbar button { padding: 0.2rem 0.6rem; font-size: 0.8rem; }
+  .providers-toolbar button { padding: 0.2rem 0.6rem; font-size: 0.8rem; margin: 0; }
+  .providers-toolbar input[type="search"] { flex: 0 1 22rem; min-width: 10rem; width: auto; margin: 0; padding: 0.25rem 0.5rem; font: inherit; font-size: 0.85rem; border: 1px solid var(--rail-border, #d0d7de); border-radius: 4px; }
+  .provider-card[hidden] { display: none; }
   .prov-summary-label { font-weight: 600; }
+  .prov-summary-label code { font-weight: 400; font-size: 0.8rem; margin-left: 0.4rem; color: var(--rail-steel); }
   .prov-summary-actions { display: flex; gap: 0.4rem; align-items: center; }
   .prov-summary-actions button { padding: 0.2rem 0.6rem; font-size: 0.8rem; }
   .prov-summary-actions [data-action="remove-provider"] { padding: 0.2rem 0.55rem; font-weight: 600; }
@@ -1303,8 +1310,6 @@ function providerCardHTML(p, opts) {
   // + filter params. The modes kept default to rail alone.
   const df = tt.derived_from || {};
   const modeGroups = derivedModeGroups(tt);
-  const summaryLabel = (p.label || p.id || '(unnamed)') +
-    (p.country_iso ? ` — ${p.country_iso}` : '');
   const openAttr = (opts && opts.openByDefault) ? ' open' : '';
   // v0.1.19: status pill in the summary row. The pill starts in "loading"
   // state and gets stamped with real data by `loadProviderStatuses(sid, form)`
@@ -1317,7 +1322,7 @@ function providerCardHTML(p, opts) {
   return `
     <details class="provider-card"${openAttr} data-kept-creds="${escAttr(keptCredentialsJSON(p))}">
       <summary>
-        <span class="prov-summary-label">${escAttr(summaryLabel)}</span>
+        <span class="prov-summary-label">${providerTitleHTML(p.label, p.id, p.country_iso)}</span>
         ${statusPill}
         <span class="prov-summary-actions">
           <button type="button" class="secondary prov-refresh-btn" data-action="refresh-provider"
@@ -1635,16 +1640,54 @@ function populateProvidersList(form, sources) {
   fillCredentialPickers(rows);
 }
 
-// v0.1.12: show/hide the Expand-all/Collapse-all toolbar based on whether
-// there's anything to expand. Also surfaces the count.
+// ── Find a provider ─────────────────────────────────────────────────
+// A session made from a NAP holds hundreds of providers, whose ids are numbers
+// (TDG83582) beside long names: each title line shows both, and the search box
+// keeps the cards whose name or id holds every word typed. A card the search
+// hides stays in the form, so Save config saves it like the others.
+function providerTitleHTML(label, id, country) {
+  const title = (label || id || '(unnamed)') + (country ? ` — ${country}` : '');
+  return escHTML(title) + (label && id ? ` <code>${escHTML(id)}</code>` : '');
+}
+
+// Small letters without accents; punctuation is a space ("Saint-Étienne").
+function providerSearchWords(text) {
+  const plain = String(text || '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+  return plain.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+function filterProviderCards(form) {
+  const toolbar = form.querySelector('[data-role="providers-toolbar"]');
+  if (!toolbar) return;
+  const wanted = providerSearchWords(toolbar.querySelector('[data-role="providers-search"]')?.value);
+  const cards = [...form.querySelectorAll('.provider-card')];
+  for (const card of cards) {
+    const [id, label] = ['.prov-id', '.prov-label'].map(cls => card.querySelector(cls)?.value || '');
+    const text = providerSearchWords(`${label} ${id}`).join(' ');
+    // A card just added has no id yet: it stays in view.
+    card.hidden = id.trim() !== '' && !wanted.every(word => text.includes(word));
+  }
+  const all = `${cards.length} provider${cards.length === 1 ? '' : 's'}`;
+  const shown = cards.filter(card => !card.hidden).length;
+  const count = toolbar.querySelector('[data-role="providers-count"]');
+  if (count) count.textContent = wanted.length ? `${shown} of ${all}` : all;
+}
+
+// v0.1.12: show/hide the toolbar based on whether there's anything to expand.
 function syncProvidersToolbar(form) {
   const toolbar = form.querySelector('[data-role="providers-toolbar"]');
-  const count = form.querySelectorAll('.provider-card').length;
-  if (!toolbar) return;
-  toolbar.hidden = count < 1;
-  const label = toolbar.querySelector('[data-role="providers-count"]');
-  if (label) label.textContent = count === 0 ? '' : `${count} provider${count === 1 ? '' : 's'}`;
+  if (toolbar) toolbar.hidden = !form.querySelector('.provider-card');
+  filterProviderCards(form);
 }
+
+// A field the browser refuses at Save config must be in view for its message.
+function revealProviderCard(form, field) {
+  const card = field.closest('.provider-card');
+  if (!card) return;
+  card.hidden = false;
+  card.open = true;
+}
+// ── end find a provider ─────────────────────────────────────────────
 
 // ─── v0.1.19: per-provider status pills ─────────────────────────────
 // The pills sit in the provider card summary and show one of four states:
@@ -2907,11 +2950,16 @@ document.querySelectorAll('form[data-form="config"]').forEach(form => {
 
   // v0.1.12: Expand-all / Collapse-all accordion toolbar.
   form.querySelector('button[data-action="expand-all-providers"]')?.addEventListener('click', () => {
-    form.querySelectorAll('.provider-card').forEach(c => c.open = true);
+    form.querySelectorAll('.provider-card').forEach(c => { if (!c.hidden) c.open = true; });
   });
   form.querySelector('button[data-action="collapse-all-providers"]')?.addEventListener('click', () => {
     form.querySelectorAll('.provider-card').forEach(c => c.open = false);
   });
+  const searchBox = form.querySelector('[data-role="providers-search"]');
+  searchBox?.addEventListener('input', () => filterProviderCards(form));
+  // Enter in a form's field submits the form: here it would save the config.
+  searchBox?.addEventListener('keydown', (e) => { if (e.key === 'Enter') e.preventDefault(); });
+  form.addEventListener('invalid', (e) => revealProviderCard(form, e.target), true);
 
   // Import-from-NAP button: open the modal pre-bound to this session.
   form.querySelector('button[data-action="import-from-nap"]')?.addEventListener('click', () => {
@@ -2985,8 +3033,7 @@ document.querySelectorAll('form[data-form="config"]').forEach(form => {
     const id = card.querySelector('.prov-id').value.trim();
     const label = card.querySelector('.prov-label').value.trim();
     const country = card.querySelector('.prov-country').value.trim().toUpperCase();
-    const summaryLabel = (label || id || '(unnamed)') + (country ? ` — ${country}` : '');
-    card.querySelector('.prov-summary-label').textContent = summaryLabel;
+    card.querySelector('.prov-summary-label').innerHTML = providerTitleHTML(label, id, country);
   });
   // Save first: an edited card's Refresh and Upload wait for Save config.
   form.addEventListener('input', (e) => markCardEdited(form, e.target));

@@ -134,6 +134,9 @@ Done:
   untick what is not wanted, "Add the ticked feeds" (same route, `preview: false` and the ticked
   provider ids). Adding validates, marks the sources as changed and writes an audit entry as the
   NAP import does; nothing is downloaded before "Refresh providers". Platform administrators only.
+- Such a session holds hundreds of providers, so the list has a search box: it keeps the providers
+  whose name or id holds every word typed (accents and capitals do not matter), and each title line
+  shows the id beside the name. The search only hides lines: "Save config" still saves every provider.
 
 Measured on the French catalogue of 2026-12-24, France + Switzerland, every group:
 
