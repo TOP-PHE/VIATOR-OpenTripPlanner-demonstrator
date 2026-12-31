@@ -125,9 +125,9 @@ Done:
 - `app/nap_provider_list.py` generates the list for countries and groups. For France it reads the
   catalogue of transport.data.gouv.fr: one provider per main GTFS file, fetched through the `tdg`
   resolver, with the modes, the service dates, the size and the licence the catalogue states. For
-  Switzerland it gives the one national GTFS. Every feed left out carries its reason (other modes,
-  expired, unavailable, regional aggregate, licence, already in the session). From a shell:
-  `python -m app.nap_provider_list --countries FR,CH --catalogue <file> --rows`.
+  Switzerland and Germany it gives the one national GTFS. Every feed left out carries its reason
+  (other modes, expired, unavailable, regional aggregate, licence, already in the session). From a
+  shell: `python -m app.nap_provider_list --countries FR,CH --catalogue <file> --rows`.
 
 - The list is on the Sessions page, panel "Generate providers from the NAPs" of a session: tick
   countries and modes, "Show the list" (`POST /api/sessions/{sid}/providers/generate`, preview),
@@ -147,6 +147,21 @@ Measured on the French catalogue of 2026-12-24, France + Switzerland, every grou
 | With `rail` + `urban` only | 48 feeds |
 
 All 495 generated providers pass the session configuration check (`normalize_providers`).
+
+**Germany, 2026-12-31.** DELFI publishes one GTFS for the whole country and every mode, each week.
+The file of 28 December, read over the network and not built yet:
+
+| | |
+|---|---|
+| Size | 586 MB, 4.1 GB of `stop_times.txt` once unpacked |
+| Trips | 3.05 million, about as many as the French feeds together |
+| Stops | 500,648, of which 144,212 without a time to change: they get the 4 minutes of §5 |
+| Times to change published | 1.05 million pairs, mostly 3 minutes |
+| Repairs needed for MOTIS | none (no padded field, no folder, no byte order mark) |
+
+A France + Switzerland + Germany session needs a merged OSM file of about 10.6 GB, against 5.7.
+Streets were the heaviest part of the first build (§5), so its memory should come near twice as much,
+about 40 GiB, and the engine near 12 GiB. These two are estimates: the build has to be measured.
 
 Left:
 

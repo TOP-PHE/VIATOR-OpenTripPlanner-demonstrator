@@ -254,6 +254,19 @@ def test_switzerland_is_one_national_feed() -> None:
     assert "changed" not in str(npl.NATIONAL_FEEDS)
 
 
+def test_germany_is_one_national_feed_found_by_its_date() -> None:
+    result = npl.generate(_options(("DE",)))
+    (provider,) = ingestion.normalize_providers({"sources": {"providers": result.providers}})
+    assert (provider["id"], provider["country_iso"]) == ("DEGTFS", "DE")
+    assert provider["timetable"]["format"] == "gtfs"
+    assert provider["timetable"]["resolver"] == {
+        "type": "dated",
+        "url": "https://www.opendata-oepnv.de/fileadmin/datasets/delfi/"
+        "{date}_fahrplaene_gesamtdeutschland_gtfs.zip",
+        "max_days_back": 21,
+    }
+
+
 def test_french_catalogue_is_not_read_when_france_is_not_asked() -> None:
     result = npl.generate(_options(("CH",)), french_catalogue=[_dataset("Tango", [_resource(1)])])
     assert [r.country for r in result.rows] == ["CH"]
@@ -264,10 +277,10 @@ def test_check_options() -> None:
     assert options.countries == ("FR", "CH")
     assert options.groups == ("rail", "bus")
     assert npl.check_options(["FR"], None).groups == modes.ALL_GROUPS
-    assert npl.covered_countries() == ("CH", "FR")
+    assert npl.covered_countries() == ("CH", "DE", "FR")
 
 
-@pytest.mark.parametrize("countries", [[], ["DE"], ["FR", "XX"]])
+@pytest.mark.parametrize("countries", [[], ["IT"], ["FR", "XX"]])
 def test_check_options_refuses_a_country_it_cannot_generate(countries: list[str]) -> None:
     with pytest.raises(ValueError, match="countries"):
         npl.check_options(countries, None)
