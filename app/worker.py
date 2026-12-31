@@ -51,6 +51,7 @@ from . import (
     motis_timezones,
     netex_calendar,
     refresh_progress,
+    sncf_change_times,
     station_builds,
     station_extract_upload,
     zip_offsets,
@@ -1959,6 +1960,7 @@ def run_build_motis(
         in_container_timetables = [
             _motis_timetable_path(sid, f, motis_root, netex_notes) for f in timetable_files
         ]
+        netex_notes += sncf_change_times.build_notes(inbox_root)
         config_cmd = [
             *common_cmd,
             _MOTIS_IMAGE,
@@ -2181,7 +2183,10 @@ _MOTIS_COPIES = {
     "gtfs": _MotisCopy(
         "_gtfs",
         gtfs_motis_clean.CLEANER_VERSION,
-        lambda src, dest: gtfs_motis_clean.clean_zip(src, dest),
+        # The session's inbox holds SNCF's times beside its gtfs/ folder.
+        lambda src, dest: gtfs_motis_clean.clean_zip(
+            src, dest, sncf_change_times.times_of(src.parent.parent)
+        ),
         "gtfs",
     ),
 }
@@ -2323,12 +2328,16 @@ def _motis_converted_copy(f: Path, motis_root: Path, notes: list[str]) -> Path |
     try:
         st = f.stat()
         key = f"{copy.version}:{st.st_size}:{st.st_mtime_ns}"
+        # A copy that depends on SNCF's times says so: a new file of theirs redoes it.
+        sncf_key = f"{key}:sncf={sncf_change_times.fingerprint(f.parent.parent)}"
         cache.mkdir(parents=True, exist_ok=True)
         cached = marker.read_text(encoding="utf-8") if marker.exists() else None
-        if cached is None or cached.split("\n", 1)[0] != key:
+        if cached is None or cached.split("\n", 1)[0] not in (key, sncf_key):
             dest.unlink(missing_ok=True)
             stats = copy.make(f, dest)
             summary = stats.summary() if stats is not None else ""
+            if getattr(stats, "asks_sncf", False):
+                key = sncf_key
             marker.write_text(f"{key}\n{summary}", encoding="utf-8")
             cached = marker.read_text(encoding="utf-8")
     except Exception:

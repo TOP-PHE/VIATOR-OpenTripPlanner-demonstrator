@@ -56,8 +56,8 @@ def script() -> str:
     constants = re.findall(r"^const (?:NOT_A_VEHICLE|TIGHT_CHANGE_S) = .*;$", text, re.M)
     assert len(constants) == 2
     functions = []
-    names = "dur _walkNeeded _changes _spareText _isTight _changeRowHtml tightChangesHtml"
-    for name in names.split():
+    names = "dur _walkNeeded _changes _spareText _isTight _publishedChangeText _changeRowHtml"
+    for name in [*names.split(), "tightChangesHtml"]:
         match = re.search(rf"^function {name}\(.*?^}}$", text, re.S | re.M)
         assert match, f"{name} not found in journey.html"
         functions.append(match.group(0))
@@ -209,3 +209,49 @@ def test_the_line_stands_above_the_vehicle_it_leads_to() -> None:
     assert "`${changes.get(i) || ''}<div class=\"leg-row\">" in text
     # Every card that offers the leg list carries the note.
     assert text.count("${tightChangesHtml(") == text.count("▸ click for leg detail</span>")
+
+
+@pytest.mark.parametrize(
+    ("minutes", "boards", "text", "tight"),
+    [
+        (15, "09:08", '15m asked by SNCF, <span class="change-tight">7m too short</span>', True),
+        (15, "09:15", "15m asked by SNCF", False),
+        (5, "09:08", "5m asked by SNCF, 3m to spare", False),
+        (0, "09:08", "no minimum for SNCF, 8m to spare", False),
+        (None, "09:30", '<span class="change-tight">not allowed by SNCF</span>', True),
+    ],
+)
+def test_a_time_the_railway_publishes_decides(
+    script: str, minutes: int | None, boards: str, text: str, tight: bool
+) -> None:
+    """MOTIS can plan with less than SNCF asks (app/sncf_change_times.py): Paris Gare de
+    Lyon, 15 minutes from one TGV to another, 5 in the engine."""
+    legs = [
+        _leg("RAIL", "08:00", "09:00"),
+        _leg("WALK", "09:00", "09:05"),
+        {
+            **_leg("RAIL", boards, "10:00", "Paris Gare de Lyon"),
+            "change_minimum": {"minutes": minutes, "by": "SNCF"},
+        },
+    ]
+    row = _run(script, f"_changes({json.dumps(legs)}).map(_changeRowHtml)[0]")
+    assert isinstance(row, str)
+    assert row.endswith(f" — {text}</div>")
+    note = _run(script, f"tightChangesHtml({json.dumps(legs)})")
+    assert ("Paris Gare de Lyon" in str(note)) is tight
+
+
+def test_the_view_gives_each_ride_the_published_time_of_its_change() -> None:
+    view = TEMPLATE.parents[1] / "static" / "js" / "canonical_view.js"
+    journey = {"id": "j1", "legs": [{"kind": "timed"}, {"kind": "transfer"}, {"kind": "timed"}]}
+    known = {"j1": {"2": {"minutes": 10, "by": "SNCF"}, "9": {"minutes": 1, "by": "SNCF"}}}
+    for payload, read in (
+        ({"trips": [{"best": journey}]}, "trips[0].best"),
+        ({"federated_trips": [journey]}, "federated_trips[0]"),
+    ):
+        answer = json.dumps({**payload, "change_minimums": known})
+        found = _run(
+            view.read_text(encoding="utf-8"),
+            f"CanonicalView.fromFanout({answer}).{read}.legs.map(l => l.change_minimum || null)",
+        )
+        assert found == [None, None, {"minutes": 10, "by": "SNCF"}]

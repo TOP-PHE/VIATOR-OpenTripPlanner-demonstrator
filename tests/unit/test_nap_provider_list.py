@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from app import ingestion, modes
+from app import ingestion, modes, sncf_change_times
 from app import nap_provider_list as npl
 
 TODAY = date(2026, 12, 24)
@@ -81,6 +81,19 @@ def test_a_feed_becomes_a_provider_fetched_through_the_tdg_resolver() -> None:
             "source": "nap",
             "resolver": {"type": "tdg", "dataset_id": _DATASET_ID, "resource_id": 81234},
         },
+    }
+
+
+def test_the_sncf_timetable_comes_with_the_file_of_its_change_times() -> None:
+    catalogue = [
+        _dataset("Horaires SNCF", [_resource(83582, ["rail"])], slug="horaires-sncf"),
+        _dataset("Réseau urbain Tango", [_resource(81234)], slug="tango"),
+    ]
+    result = npl.generate(_options(), french_catalogue=catalogue)
+    cleaned = ingestion.normalize_providers({"sources": {"providers": result.providers}})
+    assert {p["id"]: p["mct_url"] for p in cleaned} == {
+        "TDG83582": sncf_change_times.URL,
+        "TDG81234": None,
     }
 
 

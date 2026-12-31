@@ -23,6 +23,11 @@ the rule is applied to the feed, before the import.
   too: MOTIS reads the empty field as zero, and a zero wins over the stop's
   other times.
 
+SNCF publishes its times in a file of their own (`sncf_change_times`). Given that file,
+`plan` takes them for SNCF's stops where the feed itself says nothing, and adds a row
+between two stops of one station (a coach and a train, a TER and a TGV) when SNCF asks
+more there than at either stop.
+
 Not covered: a walk longer than four minutes gets no time to spare, and NeTEx
 feeds, whose times MOTIS does not read at all.
 """
@@ -34,7 +39,10 @@ import io
 import zipfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import IO
+
+from .sncf_change_times import SncfStop, SncfTimes, stop_of
 
 STOPS = "stops.txt"
 TRANSFERS = "transfers.txt"
@@ -59,21 +67,30 @@ class ChangePlan:
     published: dict[Pair, int] = field(default_factory=dict)  # minutes
     inherited: int = 0  # stops of `own` that take their station's published time
     blanks: int = 0  # rows without a time
+    between: dict[Pair, int] = field(default_factory=dict)  # new rows between two stops
+    sncf_stops: int = 0  # stops that take their time from SNCF's file
+    asks_sncf: bool = False  # the feed has SNCF stops without a time: the file matters
 
     def minutes(self, pair: Pair) -> int:
         """What a row without a time gets."""
         if pair in self.published:
             return self.published[pair]
+        if pair in self.between:
+            return self.between[pair]
         if pair[0] == pair[1]:
             return self.own.get(pair[0], ENGINE_DEFAULT_MINUTES)
         return self.published.get((pair[1], pair[0]), UNPUBLISHED_MINUTES)
 
     def summary(self) -> str:
         text = f"{UNPUBLISHED_MINUTES} min to change where none is published: "
-        text += f"{len(self.own) - self.inherited} stops"
+        text += f"{len(self.own) - self.inherited - self.sncf_stops} stops"
         if self.inherited:
             text += f", {self.inherited} platforms given their station's time"
-        return text + (f", {self.blanks} rows without a time" if self.blanks else "")
+        text += f", {self.blanks} rows without a time" if self.blanks else ""
+        if self.sncf_stops:
+            text += f"; SNCF's own times at {self.sncf_stops} stops"
+            text += f" and between {len(self.between) // 2} pairs of stops"
+        return text
 
 
 def _rows(raw: IO[bytes]) -> Iterator[list[str]]:
@@ -133,22 +150,58 @@ def _needs_time(row: dict[str, str], published: dict[Pair, int]) -> bool:
     return is_stop and (stop, stop) not in published
 
 
-def plan(zin: zipfile.ZipFile, folder: str = "") -> ChangePlan | None:
+def _between(stops: dict[str, SncfStop], found: ChangePlan, sncf: SncfTimes) -> dict[Pair, int]:
+    """The rows to add between SNCF's stops of one station, both ways: where neither the
+    feed nor the stops' own times ask as much."""
+    stations: dict[str, list[str]] = {}
+    for stop_id, stop in stops.items():
+        stations.setdefault(stop.station, []).append(stop_id)
+    rows: dict[Pair, int] = {}
+    for stop_ids in stations.values():
+        for one, other in combinations(stop_ids, 2):
+            if (one, other) in found.published or (other, one) in found.published:
+                continue
+            minutes = sncf.pair_minutes(stops[one], stops[other])
+            if minutes > max(found.own.get(s, ENGINE_DEFAULT_MINUTES) for s in (one, other)):
+                rows[one, other] = rows[other, one] = minutes
+    return rows
+
+
+def _usual_minutes(of_station: int | None, stop: SncfStop | None, sncf: SncfTimes | None) -> int:
+    """For a stop the feed gives no time: its station's, else SNCF's, else four minutes."""
+    if of_station is not None:
+        return of_station
+    if stop is not None and sncf is not None:
+        return sncf.own_minutes(stop)
+    return UNPUBLISHED_MINUTES
+
+
+def plan(
+    zin: zipfile.ZipFile, folder: str = "", sncf: SncfTimes | None = None
+) -> ChangePlan | None:
     """What to write in the feed's `transfers.txt`, None when nothing has to change.
-    `folder` is where the zip keeps its GTFS files. Raises csv.Error on a file the
-    csv module cannot read."""
+    `folder` is where the zip keeps its GTFS files, `sncf` the times SNCF publishes
+    apart. Raises csv.Error on a file the csv module cannot read."""
     found, shortest = _read_published(zin, folder + TRANSFERS)
+    of_sncf: dict[str, SncfStop] = {}
     for row in _records(zin, folder + STOPS):
         if not _needs_time(row, found.published):
             continue
         stop, station = row["stop_id"], row.get("parent_station", "")
         of_station = found.published.get((station, station)) if station else None
-        minutes = UNPUBLISHED_MINUTES if of_station is None else of_station
+        sncf_stop = stop_of(stop) if of_station is None else None
+        if sncf_stop is not None:
+            of_sncf[stop] = sncf_stop
+        minutes = _usual_minutes(of_station, sncf_stop, sncf)
         minutes = min(minutes, shortest.get(stop, minutes))
         if minutes > ENGINE_DEFAULT_MINUTES:
             found.own[stop] = minutes
             found.inherited += of_station is not None
-    return found if found.own or found.blanks else None
+            found.sncf_stops += sncf is not None and sncf_stop is not None
+    found.asks_sncf = bool(of_sncf)
+    if sncf is not None:
+        found.between = _between(of_sncf, found, sncf)
+    return found if found.own or found.blanks or found.between else None
 
 
 def write(zin: zipfile.ZipFile, change: ChangePlan, out: IO[bytes], folder: str = "") -> None:
@@ -173,8 +226,9 @@ def write(zin: zipfile.ZipFile, change: ChangePlan, out: IO[bytes], folder: str 
                 writer.writerow(row)
     else:
         writer.writerow(header)
-    for stop, minutes in change.own.items():
-        new = {_FROM: stop, _TO: stop, _TYPE: _MINIMUM_TIME, _TIME: str(60 * minutes)}
+    own = {(stop, stop): minutes for stop, minutes in change.own.items()}
+    for (stop, other), minutes in (own | change.between).items():
+        new = {_FROM: stop, _TO: other, _TYPE: _MINIMUM_TIME, _TIME: str(60 * minutes)}
         writer.writerow([new.get(c, "") for c in header])
     text.flush()
     text.detach()

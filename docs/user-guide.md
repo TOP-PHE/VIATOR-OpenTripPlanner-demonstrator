@@ -109,6 +109,9 @@ exist to feed them.
   means the change keeps exactly the time the stop asks for, which is more than the walk: it is not
   a tight one. That time is the provider's; where a GTFS feed gives none, VIATOR counts four minutes
   in the MOTIS sessions built since v0.1.46.26.
+- Between two **SNCF** trains or coaches the line gives SNCF's own minimum, when a searched session
+  holds SNCF's file: "Change: 20m — 15m asked by SNCF, 5m to spare". It is red when there is less
+  than SNCF asks, or when SNCF does not allow that change.
 - The **flag** on each card (`ALL`, `SUBSET`, `<session>_ONLY`) shows which data sources found
   that journey — useful when several countries' feeds are loaded at once.
 - With side-by-side on and ÖBB as the only reference, VIATOR and ÖBB itineraries that VIATOR

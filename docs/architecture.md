@@ -1585,7 +1585,12 @@ padded with spaces in its first rows (Renfe Cercanías pads every line): nigiri 
 names and ids exactly, so a padded `end_date` header or route id makes every trip vanish without
 an error. The copy also gets a `transfers.txt` with 4 minutes to change at each stop where the feed
 publishes no time (`gtfs_change_times`, never over a published one), so nearly every GTFS zip has
-one; when nothing else needs repair only that member is written again.
+one; when nothing else needs repair only that member is written again. SNCF's stops get SNCF's own
+times (`sncf_change_times`) when the session's inbox holds its file (`runtime/SNCF-MCT/`, a
+provider's `mct_url`): the smallest of the station's at the stop, the longer direction between two
+stops, both under MOTIS's 15-minute limit for a walk. `/fanout` answers the exact times beside the
+journeys (`change_minimums`, by journey id then leg boarded; never inside the canonical journey), and
+the page marks the changes that have less.
 `worker._MOTIS_COPIES` holds the two kinds of copy (cache folder, version, converter).
 A Line without `TransportMode` gets
 `rail` (or `bus` by its ShortName), else route type 1700 (OTHER); a Line's own `OperatorRef` is

@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Final
 
-from . import modes
+from . import modes, sncf_change_times
 
 # ───────────────────────── why a feed is left out ─────────────────────────
 
@@ -269,6 +269,8 @@ def _french_row(
                 },
             },
         }
+        if dataset.get("slug") == sncf_change_times.TIMETABLE_DATASET:
+            provider["mct_url"] = sncf_change_times.URL
     return Row(
         status=KEPT if reason is None else SKIPPED,
         reason=reason,

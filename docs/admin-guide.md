@@ -2735,6 +2735,22 @@ the log counts in one line those copied for nothing else: `[viator] gtfs for
 MOTIS: <n> feeds rewritten only to give 4 min to change at the <n> stops where they
 publish no time`. The copies take about as much disk as the feeds.
 
+**SNCF publishes its times apart** from its feed (`app/sncf_change_times.py`). Put the file's address
+in the **MCT URL** of the SNCF provider, refresh it, then rebuild:
+
+```text
+https://eu.ftp.opendatasoft.com/sncf/prr/temps_correspondance/INFOTRAINS_Export_IDH.zip
+```
+
+- SNCF's line of the rebuild log then ends `SNCF's own times at <n> stops and between <m> pairs of
+  stops`. Without it the file is missing: SNCF's stops have the four minutes.
+- `SNCF's times to change cannot be read` means SNCF changed its file: the build goes on with four
+  minutes.
+- A session holds one such file, whichever provider names it: name it once, and SNCF's only.
+- A newer file has SNCF's copy alone made again at the next build.
+- MOTIS cannot hold every time (15 minutes and more, changes not allowed): the Journey page shows in
+  red the changes it proposes under SNCF's time. Why: `docs/multimodal-sessions-design.md` §5.
+
 **A feed whose dates are over** also serves no station, silently. Corsica's
 second feed (`collectivitdec-2`) covered 3–9 March 2026 only. Nothing in
 VIATOR can fix that: ask the provider, or take the feed out of the session.

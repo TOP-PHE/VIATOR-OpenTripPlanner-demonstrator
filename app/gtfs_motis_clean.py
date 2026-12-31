@@ -30,7 +30,8 @@ would then share a name: a zip of several feeds is left as published.
 
 The fourth is not a defect but the owner's rule on changes: where the feed
 publishes no time to change, the copy's `transfers.txt` gives one
-(`gtfs_change_times`). Most feeds need it, so most are copied.
+(`gtfs_change_times`): SNCF's own at SNCF's stops, when the session has its file
+(`sncf_change_times`), else four minutes. Most feeds need it, so most are copied.
 
 Only the MOTIS build uses the copy (`worker._motis_timetable_path`); the
 inbox keeps the published file, which OTP reads as it is.
@@ -50,9 +51,10 @@ from pathlib import Path
 from typing import IO
 
 from . import gtfs_change_times
+from .sncf_change_times import SncfTimes
 
 # Bumped whenever the output changes, so cached copies are redone.
-CLEANER_VERSION = 4
+CLEANER_VERSION = 5
 
 _CHUNK = 8 * 1024 * 1024
 _PROBE_ROWS = 20
@@ -70,6 +72,11 @@ class CleanStats:
     unmarked: list[str] = field(default_factory=list)  # JSON members that lost their BOM
     folder: str = ""  # the folder whose files went to the root
     changes: gtfs_change_times.ChangePlan | None = None  # times to change given
+
+    @property
+    def asks_sncf(self) -> bool:
+        """The copy depends on SNCF's file: a new file, a new copy."""
+        return self.changes is not None and self.changes.asks_sncf
 
     def summary(self) -> str:
         parts = []
@@ -180,18 +187,19 @@ def _members(
     }
 
 
-def clean_zip(src: Path, dest: Path) -> CleanStats | None:
+def clean_zip(src: Path, dest: Path, sncf: SncfTimes | None = None) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
-    trimmed. Returns None — and leaves `dest` absent — when no member is
-    padded (or none could be trimmed), no JSON member starts with a byte
-    order mark, the GTFS files are at the zip's root and the feed publishes a
-    time to change wherever one is needed."""
+    trimmed; `sncf` holds the times SNCF publishes apart from its feed.
+    Returns None — and leaves `dest` absent — when no member is padded (or
+    none could be trimmed), no JSON member starts with a byte order mark, the
+    GTFS files are at the zip's root and the feed publishes a time to change
+    wherever one is needed."""
     tmp = dest.with_name(dest.name + ".part")
     with zipfile.ZipFile(src) as zin:
         padded = _members(zin, ".txt", _is_padded)
         marked = _members(zin, _JSON_SUFFIXES, _has_bom)
         folder = _gtfs_folder(zin)
-        changes = _change_plan(zin, folder)
+        changes = _change_plan(zin, folder, sncf)
         stats = CleanStats(unmarked=sorted(marked), folder=folder, changes=changes)
         if padded or marked or folder:
             _rewrite(zin, tmp, padded, stats)
@@ -245,9 +253,11 @@ def _with_new_transfers(src: Path, tmp: Path, changes: gtfs_change_times.ChangeP
             shutil.copyfileobj(spool, fout, _CHUNK)
 
 
-def _change_plan(zin: zipfile.ZipFile, folder: str) -> gtfs_change_times.ChangePlan | None:
+def _change_plan(
+    zin: zipfile.ZipFile, folder: str, sncf: SncfTimes | None
+) -> gtfs_change_times.ChangePlan | None:
     try:
-        return gtfs_change_times.plan(zin, folder)
+        return gtfs_change_times.plan(zin, folder, sncf)
     except csv.Error:  # unreadable as CSV: MOTIS's business, not ours
         return None
 

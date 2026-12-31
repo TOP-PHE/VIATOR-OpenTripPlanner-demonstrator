@@ -22,6 +22,8 @@
  *                        daylight saving and midnight change nothing; null without a ride)
  *   published_name       a ride's label as the source shows it (ÖBB `RJ 1141`)
  *   from_stop, to_stop   the stop place of a leg end as received (its codes), or null
+ *   change_minimum       the time a railway publishes for the change before this ride,
+ *                        {minutes, by}; minutes null when it allows no change; else absent
  *
  * `_canonical` keeps the journey as received: the JSON inspector shows it (design D3: the
  * engines' raw answers are no longer sent to the page).
@@ -166,15 +168,26 @@
     return Object.assign({}, answer, { trips: trips });
   }
 
+  // A journey's display model, each ride with the published time of the change before it
+  // (`change_minimums`, by journey id then leg number).
+  function withMinimums(view, minimums) {
+    const changes = (view && minimums && minimums[view.id]) || {};
+    Object.keys(changes).forEach((at) => {
+      if (view.legs[at]) view.legs[at].change_minimum = changes[at];
+    });
+    return view;
+  }
+
   // The fanout answer with every journey as a display model; everything else as received.
   function fromFanout(payload) {
     const out = Object.assign({}, payload);
+    const view = (canonical) => withMinimums(journey(canonical), payload.change_minimums);
     out.trips = (payload.trips || []).map((slot) =>
-      Object.assign({}, slot, { best: journey(slot.best) })
+      Object.assign({}, slot, { best: view(slot.best) })
     );
     if (payload.ojp_reference) out.ojp_reference = reference(payload.ojp_reference);
     if (payload.hafas_reference) out.hafas_reference = reference(payload.hafas_reference);
-    if (payload.federated_trips) out.federated_trips = payload.federated_trips.map(journey);
+    if (payload.federated_trips) out.federated_trips = payload.federated_trips.map(view);
     return out;
   }
 
