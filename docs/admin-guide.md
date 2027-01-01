@@ -1136,6 +1136,7 @@ space each session takes (graphs, feeds and OSM), and a list of what can be dele
 |---|---|---|
 | Incomplete build | A build or MOTIS import that failed or was interrupted | Yes, never usable |
 | Previous build | An earlier complete build, not the one served | Yes; you lose that rollback point |
+| Unfinished build, kept | What a failed MOTIS build had finished (`_unfinished`), for the session's next rebuild | Yes; the next rebuild does it again |
 | Rollback copy | `*.zip.old`, `osm.pbf.old.N`, the previous version of a feed or OSM file | Yes; recreated at the next refresh |
 | Orphaned feed | `*.orphaned`, the file of a provider removed from its session, or of a format it no longer uses (#381) | Yes |
 | Staging leftover | A `_staging/` file older than a day, from an interrupted refresh | Yes |
@@ -1146,7 +1147,9 @@ rebuild is running are never listed. Deletion re-checks each item first and is r
 log (`storage.cleanup`). Docker images are not listed: each deploy removes the images no container
 uses that are older than 14 days (`bin/viator-deploy.sh`); on the host, `docker image prune -a`
 removes every unused one. Since PR #283 a failed build deletes its own folder; before it, failed
-Europe imports filled the disk on 2026-10-01 and took the site down.
+Europe imports filled the disk on 2026-10-01 and took the site down. A failed MOTIS build now keeps
+the stages it had finished, in one folder per session that the next rebuild uses up or deletes, and
+only while the disk keeps twice `BUILD_MIN_FREE_GB` free (§6.37).
 
 A rebuild marked *running* for hours keeps its session out of this list. If no `viator-build-<job>`
 container is running on the host (`docker ps --filter name=^viator-build-`), restart the worker
@@ -1167,7 +1170,8 @@ worker:
 | `BUILD_MAX_HOURS` | `12` | A rebuild still running this many hours after it started (waits for the station module included) is stopped. `0` = no limit. |
 | `GRAPH_BUILDS_KEPT` | `2` | Complete builds kept per session after a successful build. `3` was the fixed number before. |
 
-A rebuild stopped this way ends `failed`, its incomplete folder is deleted, and the served build is
+A rebuild stopped this way ends `failed`, its incomplete folder is deleted (a MOTIS build may keep
+its finished stages, §6.37), and the served build is
 untouched; its log ends with `[viator] stopped by the worker: …` or begins with `[viator] not
 started: …`, saying which limit and how much was free. Free space (Admin → Storage) and run it
 again; raise `BUILD_MAX_HOURS` only if a sound build really takes longer. The settings are read
@@ -3219,6 +3223,34 @@ docker compose -p viator exec -T worker python -m app.zip_offsets eu19-transit-m
 It lists the session's timetable zips (every session's without a name) and says,
 for each, whether MOTIS can open its index, and if not how many entries its zip
 reader refuses. On 17 Dec 2026 only DB's had any (1603 of 30943).
+
+### 6.37 What a MOTIS rebuild takes from an earlier one, and how to make it start from nothing
+
+The streets and places of a map take most of a MOTIS build, and depend on the OSM file only. A
+rebuild takes them from the session's last build when neither the OSM file nor the version of MOTIS
+has changed, and a rebuild after a failure goes on from the stage that failed. The job log says so:
+
+| Line of the job log | Meaning |
+|---|---|
+| `motis: streets (osr) and places (adr) copied from build <name>, same map (…)` | Taken from a build that is still there |
+| `motis: goes on from the build that failed, nothing it reads has changed: … already done` | Every finished stage of the failed build is used |
+| `motis: streets (osr) kept from the build that failed, same map` | A timetable or a setting has changed since: only the map's stages are used |
+| `motis stage osr: already done, not run again` | MOTIS agreed: it found the stage done (builds in stages only) |
+| `motis: kept for the next build: …` | At the end of a failed build: what it leaves to the next |
+
+To use a failed build's timetables too, click Rebuild **without a refresh first**: a refresh that
+downloads a new file makes the timetables be read again. They are also read again after two days.
+
+None of these lines: the OSM file was refreshed, MOTIS was upgraded, the earlier build is older than
+this feature, or the disk had too little room to keep anything.
+
+To start from nothing, for instance if the streets of a build look wrong: refresh the session's OSM
+file. Or, on the server, remove the note that lets the builds be reused, then rebuild:
+
+```bash
+G=/var/lib/docker/volumes/viator_graphs/_data/motis/<session>
+sudo sh -c "rm -f $G/*/viator-build.json"
+```
 
 ## 7. Rollback
 

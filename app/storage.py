@@ -42,6 +42,9 @@ _BUILD_DIR_RE = re.compile(r"^\d{8}-\d{6}$")
 # Rotated feed copies: `sncf.zip.old`, `sncf.zip.old.2`, `osm.pbf.old.1`; removed providers: `.orphaned`.
 _STALE_FILE_RE = re.compile(r"\.(?:old(?:\.\d+)?|orphaned)$")
 _STAGING_MIN_AGE_S = 24 * 3600
+# A failed MOTIS build's finished steps, kept for the session's next build
+# (app/motis_reuse.py): graphs/motis/<sid>/_unfinished, one per session.
+UNFINISHED_DIR = "_unfinished"
 _OTP_GRAPH = "graph.obj"
 _OTP_ROUTER_CONFIG = "router-config.json"
 # Top-level graph-volume names that are not session folders.
@@ -166,6 +169,21 @@ def _build_candidates(
         return out
     for child in sorted(root.iterdir()):
         if child.name == "current" or child.is_symlink() or not child.is_dir():
+            continue
+        if child.name == UNFINISHED_DIR:
+            out.append(
+                Candidate(
+                    id=f"{id_prefix}/{child.name}",
+                    category="unfinished_build",
+                    session_id=sid,
+                    size_bytes=path_size(child),
+                    modified=_mtime(child),
+                    reason=(
+                        "What a failed build had finished, kept so that the next rebuild "
+                        "does not do it again"
+                    ),
+                )
+            )
             continue
         if child.name == current or not _BUILD_DIR_RE.match(child.name):
             continue

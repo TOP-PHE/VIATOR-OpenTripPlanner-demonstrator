@@ -54,6 +54,9 @@ STAGES: tuple[str, ...] = (
 REMAINING = "remaining"
 
 _DISABLED = re.compile(r"task \S+ not found or disabled")
+# What MOTIS prints when every task asked for is done already (`fmt::println` of
+# the tasks left to run, src/import.cc): app/motis_reuse.py brought it.
+_NOTHING_TO_RUN = re.compile(r"^running tasks: \[\]\s*$", re.MULTILINE)
 _MEMORY_SAMPLE_SECONDS = 5.0
 # docker writes binary units; a decimal spelling is read as the same size.
 _UNITS = {
@@ -76,7 +79,8 @@ Runner = Callable[..., Any]
 @dataclass(frozen=True)
 class StageResult:
     name: str
-    # "done", "not enabled" (the configuration has no such task) or "failed".
+    # "done", "already done" (by an earlier build), "not enabled" (the
+    # configuration has no such task) or "failed".
     outcome: str
     seconds: float
     peak_bytes: int | None = None
@@ -148,6 +152,8 @@ def _duration(seconds: float) -> str:
 def _stage_line(stage: StageResult) -> str:
     if stage.outcome == "not enabled":
         return f"{stage.name}: not in this configuration"
+    if stage.outcome == "already done":
+        return f"{stage.name}: already done, not run again"
     text = f"{stage.name}: {stage.outcome} in {_duration(stage.seconds)}"
     if stage.peak_bytes is not None:
         text += f", most memory held {size_label(stage.peak_bytes)}"
@@ -230,10 +236,15 @@ def run_staged(
             result.stages.append(StageResult(name, "not enabled", seconds))
             continue
         failed = proc.returncode != 0
+        outcome = "done"
+        if failed:
+            outcome = "failed"
+        elif name != REMAINING and _NOTHING_TO_RUN.search(stdout):
+            outcome = "already done"
         result.stages.append(
             StageResult(
                 name,
-                "failed" if failed else "done",
+                outcome,
                 seconds,
                 peak_bytes=watch.peak,
                 exit_code=proc.returncode,

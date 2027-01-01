@@ -216,6 +216,9 @@ app/
 ├── gtfs_change_times.py                 MOTIS's GTFS copy: 4 min to change where the feed publishes none
 ├── sncf_change_times.py                 SNCF's own times to change (its file apart, a provider's `mct_url`): given to
 │                                        MOTIS in that copy within its limits, exact on /journey (`change_minimums`)
+├── motis_reuse.py                       What a MOTIS build takes from an earlier one: streets and places of the same OSM
+│                                        file (copied, never hard-linked), finished stages of a failed build
+│                                        (`graphs/motis/<sid>/_unfinished`); `viator-build.json`; admin-guide §6.37
 ├── zip_offsets.py                       MOTIS's copy of a zip whose index MOTIS's zip reader refuses
 │                                        (DB past 2 GiB); index only rewritten; `python -m app.zip_offsets [<session>]`
 ├── netex_calendar.py                    MOTIS's NeTEx copy: calendars into UicOperatingPeriod + ValidDayBits

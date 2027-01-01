@@ -98,6 +98,22 @@ def test_a_stage_the_configuration_does_not_enable_is_passed_over() -> None:
     assert "motis stage tbd: not in this configuration" in result.lines()
 
 
+def test_a_stage_an_earlier_build_finished_says_so() -> None:
+    """MOTIS lists the tasks left to run: none when it finds the stage done."""
+    docker = _Docker({"osr": _Proc(stdout="running tasks: []\n")})
+    result = motis_build.run_staged(_IMPORT, run=docker)
+    assert result.returncode == 0
+    assert [s.name for s in result.stages if s.outcome == "already done"] == ["osr"]
+    assert "motis stage osr: already done, not run again" in result.lines()
+
+
+def test_the_closing_import_is_never_said_already_done() -> None:
+    """It has nothing left to run in every good build."""
+    docker = _Docker({motis_build.REMAINING: _Proc(stdout="running tasks: []\n")})
+    result = motis_build.run_staged(_IMPORT, run=docker)
+    assert {s.outcome for s in result.stages} == {"done"}
+
+
 def test_a_failed_stage_stops_the_build_and_is_named() -> None:
     docker = _Docker({"tt": _Proc(137, "tt 92% | sbb: Parse Files\n", "killed")})
     result = motis_build.run_staged(_IMPORT, run=docker, clock=_clock())

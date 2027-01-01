@@ -15,6 +15,7 @@ import pytest
 
 from app import disk_guard
 from app.settings import Settings, whole_number_or_default
+from app.storage import UNFINISHED_DIR
 
 GB = disk_guard.GB
 _Usage = namedtuple("_Usage", "total used free")
@@ -66,6 +67,34 @@ def test_a_build_does_not_start_without_room_for_the_last_build_and_the_floor(
     assert refusal is not None
     assert "BUILD_MIN_FREE_GB=30" in refusal
     assert "Admin → Storage" in refusal
+
+
+def test_what_a_failed_build_left_counts_as_room_for_the_next(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The next build uses that folder up or deletes it (app/motis_reuse.py)."""
+    root = _session_with_build(tmp_path / "motis" / "zz", 1000)
+    kept = root / UNFINISHED_DIR
+    kept.mkdir()
+    (kept / "tt.bin").write_bytes(b"x" * 400)
+
+    _free(monkeypatch, 30 * GB + 600)
+    assert disk_guard.start_refusal(tmp_path, root, 30) is None
+    _free(monkeypatch, 30 * GB + 599)
+    refusal = disk_guard.start_refusal(tmp_path, root, 30)
+    assert refusal is not None
+    assert "its last failed build left" in refusal
+
+
+def test_a_large_failed_build_never_lowers_the_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _session_with_build(tmp_path / "motis" / "zz", 1000)
+    (root / UNFINISHED_DIR).mkdir()
+    (root / UNFINISHED_DIR / "tt.bin").write_bytes(b"x" * 5000)
+
+    _free(monkeypatch, 30 * GB - 1)
+    assert disk_guard.start_refusal(tmp_path, root, 30) is not None
 
 
 def test_a_first_build_needs_the_floor_only(

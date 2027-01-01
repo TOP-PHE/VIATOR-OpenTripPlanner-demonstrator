@@ -192,7 +192,7 @@ Left:
 
 each as its own `motis import --filter …` container, with a memory limit, the other engines stopped
 (the existing "max memory" option), and its duration and peak memory recorded per stage. A failed
-stage is reported by name. Restarting from the failed stage depends on the test named in §2.
+stage is reported by name, and the next build goes on from it (below).
 
 **Status: built as an option, not yet run against MOTIS.**
 
@@ -214,15 +214,30 @@ stage is reported by name. Restarting from the failed stage depends on the test 
   are not redone), up to 25 feeds. Each feed left out has a line in the job log with MOTIS's
   reason, and the log ends with their list. The feed stays in the session: the next build tries it
   again, so each rebuild pays for finding it again.
+- A build takes what an earlier one has already done (`app/motis_reuse.py`, 2027-01-01, tested with
+  a fake MOTIS only):
+  - **The streets and the places of an unchanged map.** `osr` and `adr` read the OSM file only, and
+    took 28 of the 42 minutes of the France + Switzerland + Germany build. They are copied from the
+    session's last build made with the same OSM file and the same MOTIS. Copied, never hard-linked:
+    `adr_extend` empties its files in place, which would empty those of the engine in service.
+  - **The finished stages of a build that failed.** They are set aside in
+    `graphs/motis/<sid>/_unfinished`, one folder per session. If no timetable, map or setting has
+    changed, the next build goes on from the stage that failed, for two days (a timetable starts on
+    the day it was read); otherwise it takes the streets and places only. A refresh that downloads
+    a new file counts as a change.
+  - Nothing is set aside when the disk would keep less than twice `BUILD_MIN_FREE_GB`, or when the
+    only finished stages are copies of a build that is still there.
+  - MOTIS has the last word: it compares its own hashes and does a stage again if they differ.
+  - A folder says what it was made from in `viator-build.json`. Builds made before this have none
+    and give nothing: the first build of each session does everything once more.
 - Measured on the server, France + Switzerland, 27 Dec 2026: the first complete staged build, see
   §5. Over five builds stage `osr` took 4 min 43 s to 6 min 58 s and held 13.3 to 18.0 GiB at
   most: the figure is a 5 s sample, to read as an order of magnitude.
 
 Not done:
 
-- Restarting from the failed stage. MOTIS would skip the finished tasks, but VIATOR deletes a
-  failed build's folder (they filled the disk on 2026-10-01). Keeping it is the owner's choice
-  between disk and time.
+- ~~Restarting from the failed stage.~~ Built 2027-01-01, see above; not yet run against a real
+  MOTIS, and the time the copy takes on the server is not measured.
 - ~~A run against a real MOTIS.~~ Done 2026-12-27 (§5): the stages ran one container each and the
   result served. The leaving-out of a refused feed did not come into play in that build (no feed
   was refused once the three repairs were in), so it is still tested with a fake docker only.
@@ -602,7 +617,8 @@ that provider, rebuild. The page follows from the refresh, the engine from the b
    build, 6.1 GiB for the engine at rest, 5.2 GiB after searches. With Germany, 2026-12-31: 23.4 and
    30.6 GiB over two builds, 8.9 GiB for the engine at rest.
 2. ~~Whether `motis import` skips finished tasks on a second run.~~ It does (§2, read in the
-   source of 2.11.2). Two staged builds have finished on the server, neither with a stage to run again.
+   source of 2.11.2), and since 2027-01-01 VIATOR relies on it (step 3). To confirm on the server at the
+   second build after that version: its log must say `motis stage osr: already done, not run again`.
 3. ~~What `motis config` enables by default.~~ Read in the source: see step 4.
 4. ~~Licences.~~ Decided by the owner, 2026-12-25: a licence never leaves a feed out, VIATOR being
    a proof of concept and not a commercial product. The list still shows each feed's licence.
