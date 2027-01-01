@@ -3252,6 +3252,66 @@ G=/var/lib/docker/volumes/viator_graphs/_data/motis/<session>
 sudo sh -c "rm -f $G/*/viator-build.json"
 ```
 
+### 6.38 NeTEx first, GTFS as backup: which file of a provider a MOTIS build reads
+
+Where a provider publishes its timetable in NeTEx and in GTFS, a MOTIS session can hold both: the
+NeTEx file as a provider, the GTFS file as **its backup**. A build gives MOTIS the NeTEx file, and
+the backup only when it cannot use the NeTEx one. Other engines would read both files: the link and
+the French NeTEx format are refused on a session that is not MOTIS.
+
+**To set it up**: Sessions, the session, "Generate providers from the NAPs". Tick the countries and
+modes, tick **NeTEx first, GTFS as backup**, choose a saved credential for a country whose portal
+asks for an account, "Show the list", "Add the ticked feeds". Then "Refresh providers" and Rebuild.
+Nothing is removed from the session: a GTFS provider it already has stays, marked "backup of …" on
+its card.
+
+| In the list | Meaning |
+|---|---|
+| Format `NeTEx` | The file MOTIS will read |
+| `backup of <id>` | A GTFS file added as the backup of that provider |
+| `already in session; it becomes the backup of <id> when that one is added` | A GTFS provider the session has; it is linked only if the NeTEx row stays ticked |
+| `several files` | The dataset holds several files of one format: they cannot be paired, the NeTEx ones are left out |
+| `⚠ needs an account` | No credential was chosen for its country: choose one above the list, or on the provider afterwards |
+
+**What the job log says** (all near its end):
+
+| Line of the job log | Meaning |
+|---|---|
+| `backups: N backup files not given to MOTIS, the file they back up is read` | The normal case |
+| `backup read: <gtfs> in place of <netex> (<reason>)` | The NeTEx file holds no course MOTIS reads, or MOTIS refused it |
+| `backup read: <gtfs>, <id> has no file yet` | The NeTEx provider was never refreshed, or its download failed |
+| `netex trial: N files tried alone in M min` | New or changed NeTEx files of 32 MiB at most were each imported alone before the import |
+| `netex trial: … stopped before the end` | The trials took 30 minutes, or were stopped: the files left are tried at the next build |
+| `motis refused <netex>: <reason>. Its backup <gtfs> is read in its place; the import was run again` | A refusal met during the import itself (a large file) |
+| `motis refused <netex>: <reason>. Left out of this build, it has no backup` | The feed is missing from this graph |
+| `motis: 4 min to change at a stop whose feed gives no time (timetable.default_transfer_time)…` | The session holds a NeTEx file: its stops get 4 minutes instead of MOTIS's 2 |
+
+MOTIS's answer on a file is kept until the file changes; a refusal is tried again after 7 days. To
+have every NeTEx file tried again at the next build, on the server:
+
+```bash
+sudo rm -f /var/lib/docker/volumes/viator_graphs/_data/motis/<session>/_trial/verdicts.json
+```
+
+**To go back to GTFS for a provider**: remove its NeTEx provider (the × of its card, then "Save
+config"). The GTFS provider loses its "backup of" mark and is read at the next build.
+
+**What to know before choosing NeTEx:**
+
+- MOTIS reads no time to change in a NeTEx file. Its stops get 4 minutes, whatever the provider
+  publishes; for SNCF, whose own times go with its GTFS file, that is less exact than before.
+- The first build with a NeTEx file makes every GTFS copy again (`_gtfs/`), and this applies to
+  every MOTIS session that holds a NeTEx file, at its next rebuild.
+- A build cannot tell a NeTEx file MOTIS reads without an error and takes no trip from. After the
+  first build, check that each NeTEx dataset serves stations: §6.22 gives the command
+  (`/api/v6/map/stops`, stop ids `<dataset>_…`, the dataset being the file's name without `.zip`).
+  A dataset of `config.yml` that names no stop runs no train: remove its NeTEx provider.
+- A provider of format "NeTEx (French profile, MOTIS only)" takes its file by download only.
+- The stops of a French-profile file go to the station module like those of any other feed (§11):
+  each NeTEx provider added is one more feed there, waiting to be accepted, beside its GTFS backup's.
+- Renaming the NeTEx provider's id drops the link of its backup at the next save: both files are
+  then read. Remove and add the link through the generated list instead.
+
 ## 7. Rollback
 
 If a deploy breaks production, roll back in under a minute:

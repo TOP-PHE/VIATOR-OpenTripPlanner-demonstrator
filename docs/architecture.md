@@ -1075,7 +1075,8 @@ Provider entry (`sessions.config.sources.providers[]`, after `normalize_provider
 |---|---|---|
 | `id` | str | `/^[A-Z][A-Z0-9_-]{1,15}$/` — becomes the OTP feedId namespace |
 | `label`, `country_iso` | str, str\|None | ISO-2 uppercase |
-| `timetable.format` | `gtfs` \| `netex_nordic` \| `netex_epip` | NeTEx-FR deliberately excluded |
+| `timetable.format` | `gtfs` \| `netex_nordic` \| `netex_epip` \| `netex_fr` | `netex_fr` (French profile) on MOTIS sessions only, by download only: OTP cannot read it |
+| `backup_for` | str (another provider's id) | MOTIS sessions only: this provider's file is read only when MOTIS cannot use that provider's (`timetable_backup`); dropped at normalisation when that provider is gone or is itself a backup |
 | `timetable.source` | `url` \| `upload` \| `cross_border_filter` | inferred for legacy configs: URL present ⇒ `url` |
 | `timetable.derived_from` | `{session_id, provider_id}` | cross-border providers only |
 | `timetable.home_country` | ISO-2 | cross-border providers only |

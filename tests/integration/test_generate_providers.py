@@ -5,6 +5,10 @@ The French catalogue is replaced by three datasets; nothing is fetched. Preview
 changes nothing; adding saves the ticked feeds on the session with the staleness
 mark and an audit entry, and a second preview reports them as already there.
 
+"NeTEx first" (a MOTIS session only): a timetable published in both formats is
+listed twice, its NeTEx file as the provider and its GTFS file as the backup; a
+GTFS provider the session already has becomes the backup of the NeTEx one added.
+
 Fresh-DB harness mirrors the other integration tests. Skips when Postgres is down.
 """
 
@@ -156,10 +160,14 @@ def _stored_provider_ids() -> list[str]:
 def test_options(client: TestClient, admin: dict[str, str], session: str) -> None:
     r = client.get(_URL, headers=admin)
     assert r.status_code == 200, r.text
-    assert r.json() == {
-        "countries": ["CH", "DE", "FR"],
-        "groups": ["rail", "urban", "bus", "ferry", "lift", "air", "other"],
-    }
+    body = r.json()
+    assert body["countries"] == ["AT", "BE", "CH", "DE", "DK", "FR", "LU", "NL", "NO", "SE"]
+    assert body["groups"] == ["rail", "urban", "bus", "ferry", "lift", "air", "other"]
+    # The session's engine is OTP: it would read both files of a timetable.
+    assert body["netex_first"] is False
+    # The portals that give their files to an account only, by country.
+    assert sorted(body["accounts"]) == ["AT", "SE"]
+    assert all(isinstance(portal, str) and portal for portal in body["accounts"].values())
 
 
 def test_routes_need_a_platform_admin(client: TestClient, session: str) -> None:
@@ -245,4 +253,244 @@ def test_adding_nothing_ticked_saves_nothing(
     assert r.status_code == 200, r.text
     assert r.json()["added"] == []
     assert r.json()["config"] is None
+    assert _stored_provider_ids() == []
+
+
+# ─────────────────────── NeTEx first, GTFS as backup ───────────────────────
+
+_MOTIS_SID = "fr-netex-first-test"
+_MOTIS_URL = f"/api/sessions/{_MOTIS_SID}/providers/generate"
+_BACKUP_FOR = "backup_for"
+
+
+def _netex_resource(rid: int) -> dict[str, Any]:
+    resource = _resource(rid, ["bus", "tramway"])
+    resource["format"] = "NeTEx"
+    resource["metadata"]["stats"] = {"stop_places_count": 10}
+    return resource
+
+
+# The first network in both formats, the second in GTFS alone.
+_BOTH_FORMATS = [
+    _dataset(1, "Réseau urbain Tango", [_resource(11, ["bus", "tramway"]), _netex_resource(21)]),
+    _dataset(2, "Cars interurbains", [_resource(12, ["coach"])]),
+]
+
+
+@pytest.fixture
+def motis_session(
+    client: TestClient, admin: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> str:
+    from app.master import nap_importer
+
+    async def _catalogue(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        return _BOTH_FORMATS
+
+    monkeypatch.setattr(nap_importer, "fetch_datasets", _catalogue)
+    r = client.post(
+        "/api/sessions",
+        headers=admin,
+        json={
+            "id": _MOTIS_SID,
+            "name": "FR NeTEx first",
+            "category": "NAP",
+            "config": {},
+            "engine": "motis",
+        },
+    )
+    assert r.status_code == 201, r.text
+
+    from app.db import SessionLocal
+    from app.models import MasterStation
+
+    with SessionLocal() as db:
+        db.add(MasterStation(uic="8727100", name="Paris Gare de Lyon", country_iso="FR"))
+        db.commit()
+    return _MOTIS_SID
+
+
+def _stored_providers(sid: str) -> dict[str, dict[str, Any]]:
+    from app.db import SessionLocal
+    from app.models import Session as SessionRow
+
+    with SessionLocal() as db:
+        row = db.get(SessionRow, sid)
+        assert row is not None
+        providers = (row.config or {}).get("sources", {}).get("providers") or []
+        return {p["id"]: p for p in providers}
+
+
+def test_a_motis_session_can_ask_for_netex_first(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    r = client.get(_MOTIS_URL, headers=admin)
+    assert r.status_code == 200, r.text
+    assert r.json()["netex_first"] is True
+
+
+def test_netex_first_is_refused_on_a_session_that_is_not_motis(
+    client: TestClient, admin: dict[str, str], session: str
+) -> None:
+    for preview in (True, False):
+        r = client.post(
+            _URL,
+            headers=admin,
+            json={"countries": ["FR"], "prefer_netex": True, "preview": preview},
+        )
+        assert r.status_code == 400, r.text
+        assert "MOTIS" in r.json()["detail"]
+    assert _stored_provider_ids() == []
+
+
+def test_without_netex_first_a_motis_session_is_listed_as_before(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    r = client.post(_MOTIS_URL, headers=admin, json={"countries": ["FR"]})
+    assert r.status_code == 200, r.text
+    feeds = r.json()["feeds"]
+    assert sorted(f["provider_id"] for f in feeds) == ["TDG11", "TDG12"]
+    assert {f["format"] for f in feeds} == {"GTFS"}
+    assert {f["backup_for"] for f in feeds} == {None}
+
+
+def test_netex_first_lists_the_netex_file_and_its_gtfs_backup_and_saves_both(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    body = {"countries": ["FR"], "prefer_netex": True}
+    r = client.post(_MOTIS_URL, headers=admin, json=body)
+    assert r.status_code == 200, r.text
+    preview = r.json()
+    listed = {f["provider_id"]: (f["format"], f["backup_for"]) for f in preview["feeds"]}
+    assert listed == {
+        "TDG21": ("NeTEx", None),
+        "TDG11": ("GTFS", "TDG21"),
+        "TDG12": ("GTFS", None),
+    }
+    assert preview["totals"]["kept_by_format"] == {"GTFS": 2, "NeTEx": 1}
+    assert preview["totals"]["backups_kept"] == 1
+    assert _stored_providers(_MOTIS_SID) == {}
+
+    r = client.post(_MOTIS_URL, headers=admin, json={**body, "preview": False})
+    assert r.status_code == 200, r.text
+    added = r.json()
+    assert sorted(added["added"]) == ["TDG11", "TDG12", "TDG21"]
+    assert added["made_backup"] == []
+    stored = _stored_providers(_MOTIS_SID)
+    assert stored["TDG21"]["timetable"] == {
+        "format": "netex_fr",
+        "source": "nap",
+        "resolver": {"type": "tdg", "dataset_id": f"{1:024x}", "resource_id": 21},
+    }
+    assert {pid: p.get(_BACKUP_FOR) for pid, p in stored.items()} == {
+        "TDG21": None,
+        "TDG11": "TDG21",
+        "TDG12": None,
+    }
+
+
+def test_a_gtfs_provider_of_the_session_becomes_the_backup_of_the_netex_one_added(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    # The session as it is today: the GTFS file alone.
+    r = client.post(
+        _MOTIS_URL,
+        headers=admin,
+        json={"countries": ["FR"], "preview": False, "provider_ids": ["TDG11"]},
+    )
+    assert r.status_code == 200, r.text
+    assert _stored_providers(_MOTIS_SID)["TDG11"].get(_BACKUP_FOR) is None
+
+    body = {"countries": ["FR"], "prefer_netex": True}
+    preview = client.post(_MOTIS_URL, headers=admin, json=body).json()
+    (already,) = [f for f in preview["feeds"] if f["reason"] == "already_in_session"]
+    assert already["backup_for"] == "TDG21"
+    assert preview["totals"]["made_backup_in_session"] == 1
+    assert (
+        _stored_providers(_MOTIS_SID)["TDG11"].get(_BACKUP_FOR) is None
+    )  # a preview saves nothing
+
+    r = client.post(
+        _MOTIS_URL, headers=admin, json={**body, "preview": False, "provider_ids": ["TDG21"]}
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == ["TDG21"]
+    assert r.json()["made_backup"] == ["TDG11"]
+    # Nothing is removed: the NeTEx provider is added beside the GTFS one.
+    stored = _stored_providers(_MOTIS_SID)
+    assert {pid: p.get(_BACKUP_FOR) for pid, p in stored.items()} == {
+        "TDG11": "TDG21",
+        "TDG21": None,
+    }
+    assert stored["TDG11"]["timetable"]["format"] == "gtfs"
+
+    from app.db import SessionLocal
+    from app.models import AuditEvent
+
+    with SessionLocal() as db:
+        events = db.query(AuditEvent).filter_by(action="session.providers.bulk_imported").all()
+    assert len(events) == 2
+
+    # A new list proposes neither of the two again.
+    again = client.post(_MOTIS_URL, headers=admin, json=body).json()
+    assert [f["provider_id"] for f in again["feeds"] if f["status"] == "kept"] == ["TDG12"]
+
+
+def test_the_netex_row_left_unticked_makes_no_backup(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    client.post(
+        _MOTIS_URL,
+        headers=admin,
+        json={"countries": ["FR"], "preview": False, "provider_ids": ["TDG11"]},
+    ).raise_for_status()
+    r = client.post(
+        _MOTIS_URL,
+        headers=admin,
+        json={
+            "countries": ["FR"],
+            "prefer_netex": True,
+            "preview": False,
+            "provider_ids": ["TDG12"],
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["added"] == ["TDG12"]
+    assert r.json()["made_backup"] == []
+    assert _stored_providers(_MOTIS_SID)["TDG11"].get(_BACKUP_FOR) is None
+
+
+def test_an_account_for_a_country_that_is_not_asked_for_is_refused(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    r = client.post(
+        _MOTIS_URL,
+        headers=admin,
+        json={"countries": ["FR"], "credentials": {"SE": "some-credential"}},
+    )
+    assert r.status_code == 400, r.text
+    assert "credentials" in r.json()["detail"]
+
+
+def test_a_saved_configuration_with_a_backup_is_refused_on_a_session_that_is_not_motis(
+    client: TestClient, admin: dict[str, str], session: str
+) -> None:
+    """A backup is read by a MOTIS build only: another engine would read both files."""
+
+    def _provider(rid: int, **more: Any) -> dict[str, Any]:
+        return {
+            "id": f"TDG{rid}",
+            "label": f"file {rid}",
+            "country_iso": "FR",
+            "timetable": {
+                "format": "gtfs",
+                "source": "nap",
+                "resolver": {"type": "tdg", "dataset_id": f"{1:024x}", "resource_id": rid},
+            },
+            **more,
+        }
+
+    config = {"sources": {"providers": [_provider(21), _provider(11, **{_BACKUP_FOR: "TDG21"})]}}
+    r = client.patch(f"/api/sessions/{_SID}", headers=admin, json={"config": config})
+    assert r.status_code == 400, r.text
+    assert "only a MOTIS build" in r.json()["detail"]
     assert _stored_provider_ids() == []

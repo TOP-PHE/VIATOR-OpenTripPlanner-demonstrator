@@ -12,6 +12,10 @@ the judge: nothing is guessed about a feed before MOTIS reads it. Each feed
 left out gets a line in the job log, with MOTIS's reason. The feed stays in
 the session and in its inbox; the next build tries it again.
 
+A refused feed that has a backup held in reserve (`app/timetable_backup.py`,
+"NeTEx first, GTFS as backup") is not left out: its backup's dataset takes its
+place in config.yml, and the import is run again with it.
+
 The messages, read in MOTIS 2.11.2's output:
 
 - `failed to load <path>: <reason>`
@@ -23,11 +27,14 @@ Pure of the worker: the caller gives the function that runs one import.
 
 from __future__ import annotations
 
+import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 MAX_REFUSED = 25
 
@@ -66,22 +73,34 @@ def refused_dataset(message: str) -> Refusal | None:
     return None
 
 
+@dataclass(frozen=True)
+class Backup:
+    """A dataset held in reserve for another one."""
+
+    path: str  # as MOTIS names it, in the container
+    block: str  # its lines of config.yml, as `take_out` returned them
+
+    @property
+    def file(self) -> str:
+        return self.path.rstrip("/").rsplit("/", 1)[-1]
+
+
 def _indent(line: str) -> int:
     return len(line) - len(line.lstrip(" "))
 
 
-def drop_dataset(config_yml: Path, path: str) -> str | None:
-    """Remove from config.yml the dataset whose `path:` is `path`: its name
-    line and every line of its block. Returns the dataset's name, or None,
-    changing nothing, when no dataset has that path or it is the only one
-    (an import with no timetable is not what the operator asked for)."""
-    lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
-    paths = [
-        (i, m) for i, line in enumerate(lines) if (m := _PATH_LINE_RE.match(line.rstrip("\r\n")))
+def _path_lines(lines: list[str]) -> list[tuple[int, str]]:
+    """`(line number, path)` of each dataset's `path:` line."""
+    return [
+        (i, m.group("path"))
+        for i, line in enumerate(lines)
+        if (m := _PATH_LINE_RE.match(line.rstrip("\r\n")))
     ]
-    at = next((i for i, m in paths if m.group("path") == path), None)
-    if at is None or len(paths) < 2:
-        return None
+
+
+def _block(lines: list[str], at: int) -> tuple[int, int] | None:
+    """`(first line, line after the last)` of the dataset whose `path:` line is
+    line `at`: its name line and every line of its block."""
     key_indent = _indent(lines[at])
     # The dataset's name line: the nearest line above, less indented.
     start = at - 1
@@ -93,11 +112,78 @@ def drop_dataset(config_yml: Path, path: str) -> str | None:
     end = at + 1
     while end < len(lines) and (not lines[end].strip() or _indent(lines[end]) > name_indent):
         end += 1
-    name = lines[start].strip().rstrip(":").strip("\"'")
+    return start, end
+
+
+def _name(line: str) -> str:
+    return line.strip().rstrip(":").strip("\"'")
+
+
+def _write(config_yml: Path, lines: list[str]) -> None:
     # `config_yml` is the build's own staging file (a validated session id and
     # a timestamp), as in `motis_timezones`. pythonsecurity:S2083 suppressed.
-    config_yml.write_text("".join(lines[:start] + lines[end:]), encoding="utf-8")  # NOSONAR
-    return name
+    config_yml.write_text("".join(lines), encoding="utf-8")  # NOSONAR
+
+
+def drop_dataset(config_yml: Path, path: str) -> str | None:
+    """Remove from config.yml the dataset whose `path:` is `path`: its name
+    line and every line of its block. Returns the dataset's name, or None,
+    changing nothing, when no dataset has that path or it is the only one
+    (an import with no timetable is not what the operator asked for)."""
+    lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+    paths = _path_lines(lines)
+    at = next((i for i, p in paths if p == path), None)
+    if at is None or len(paths) < 2:
+        return None
+    span = _block(lines, at)
+    if span is None:
+        return None
+    start, end = span
+    _write(config_yml, lines[:start] + lines[end:])
+    return _name(lines[start])
+
+
+def take_out(config_yml: Path, paths: Iterable[str]) -> dict[str, str]:
+    """Remove from config.yml the datasets with these paths and return each
+    one's lines, as written, by its path. A path no dataset has is skipped,
+    and the file's last dataset is never removed."""
+    taken: dict[str, str] = {}
+    for path in paths:
+        lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+        listed = _path_lines(lines)
+        at = next((i for i, p in listed if p == path), None)
+        span = _block(lines, at) if at is not None and len(listed) > 1 else None
+        if span is None:
+            continue
+        start, end = span
+        taken[path] = "".join(lines[start:end])
+        _write(config_yml, lines[:start] + lines[end:])
+    return taken
+
+
+def put_in_place(config_yml: Path, path: str, block: str) -> str | None:
+    """Replace the dataset whose `path:` is `path` with `block`, another
+    dataset's lines. Returns the replaced dataset's name, or None, changing
+    nothing, when no dataset has that path."""
+    lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+    at = next((i for i, p in _path_lines(lines) if p == path), None)
+    span = _block(lines, at) if at is not None else None
+    if span is None or not block.strip():
+        return None
+    start, end = span
+    new = block if block.endswith("\n") else block + "\n"
+    _write(config_yml, [*lines[:start], new, *lines[end:]])
+    return _name(lines[start])
+
+
+def _tell(on_refused: Callable[[Refusal], None] | None, refusal: Refusal) -> None:
+    """Never lets the listener stop the import."""
+    if on_refused is None:
+        return
+    try:
+        on_refused(refusal)
+    except Exception as exc:
+        log.warning("motis refusal not noted (%s)", type(exc).__name__)
 
 
 def run_leaving_out_refused(
@@ -106,13 +192,20 @@ def run_leaving_out_refused(
     *,
     error_of: Callable[[str], str],
     limit: int = MAX_REFUSED,
+    reserve: Mapping[str, Backup] | None = None,
+    on_refused: Callable[[Refusal], None] | None = None,
 ) -> tuple[Any, list[str]]:
     """Run `attempt` (one import; its result has `returncode` and `stdout`)
     until it succeeds, fails without naming a dataset, or `limit` datasets
-    were left out. `error_of` gives MOTIS's error message from an output.
-    Returns the last result and one log line per dataset left out."""
+    were refused. `error_of` gives MOTIS's error message from an output.
+    `reserve`: `{a dataset's path: the backup held for it}`; a refused dataset
+    found there is replaced by its backup, any other is left out. `on_refused`
+    is told each refusal acted on.
+    Returns the last result and one log line per dataset refused."""
     notes: list[str] = []
     files: list[str] = []
+    replaced: list[str] = []
+    held = dict(reserve or {})
     while True:
         proc = attempt()
         if proc.returncode == 0:
@@ -120,18 +213,34 @@ def run_leaving_out_refused(
         refusal = refused_dataset(error_of(proc.stdout or ""))
         if refusal is None:
             break
-        if len(files) >= limit:
+        if len(files) + len(replaced) >= limit:
+            done = "left out or replaced" if replaced else "left out"
             notes.append(
-                f"motis refused {refusal.file} too, after {limit} feeds left out: "
+                f"motis refused {refusal.file} too, after {limit} feeds {done}: "
                 "the build stops there"
             )
             break
+        backup = held.pop(refusal.path, None)
+        if backup is not None and put_in_place(config_yml, refusal.path, backup.block):
+            _tell(on_refused, refusal)
+            replaced.append(f"{refusal.file} by {backup.file}")
+            notes.append(
+                f"motis refused {refusal.file}: {refusal.reason}. "
+                f"Its backup {backup.file} is read in its place; the import was run again"
+            )
+            continue
         if drop_dataset(config_yml, refusal.path) is None:
             break
+        _tell(on_refused, refusal)
         files.append(refusal.file)
         notes.append(
             f"motis refused {refusal.file}: {refusal.reason}. "
             "Left out of this build; the import was run again without it"
+        )
+    if replaced:
+        notes.append(
+            f"motis: {len(replaced)} feeds replaced by their backup in this build: "
+            + ", ".join(replaced)
         )
     if files:
         notes.append(

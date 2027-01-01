@@ -173,3 +173,126 @@ def test_the_limit_stops_the_build(tmp_path: Path) -> None:
         "motis refused b.zip too, after 1 feeds left out: the build stops there",
         "motis: 1 feeds left out of this build, their trips are missing: a.zip",
     ]
+
+
+# ─────────────────────── a backup held for a dataset ───────────────────────
+
+_NETEX = "/inbox/s/netex/n.zip"
+_GTFS = "/inbox/s/gtfs/g.zip"
+_OTHER = "/inbox/s/gtfs/o.zip"
+
+
+def _pair_config(tmp_path: Path) -> Path:
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(_config(("g", _GTFS), ("n", _NETEX), ("o", _OTHER)), encoding="utf-8")
+    return cfg
+
+
+def test_datasets_held_back_leave_the_config_with_their_lines(tmp_path: Path) -> None:
+    cfg = _pair_config(tmp_path)
+    taken = mr.take_out(cfg, [_GTFS, "/inbox/s/gtfs/unknown.zip"])
+    assert taken == {_GTFS: f"    g:\n      path: {_GTFS}\n{_BLOCK}"}
+    assert cfg.read_text(encoding="utf-8") == _config(("n", _NETEX), ("o", _OTHER))
+
+
+def test_the_last_dataset_is_never_held_back(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.yml"
+    cfg.write_text(_config(("g", _GTFS), ("n", _NETEX)), encoding="utf-8")
+    assert list(mr.take_out(cfg, [_GTFS, _NETEX])) == [_GTFS]
+    assert cfg.read_text(encoding="utf-8") == _config(("n", _NETEX))
+
+
+def test_a_backup_takes_the_place_of_the_dataset_it_backs_up(tmp_path: Path) -> None:
+    cfg = _pair_config(tmp_path)
+    block = mr.take_out(cfg, [_GTFS])[_GTFS]
+    assert mr.put_in_place(cfg, _NETEX, block) == "n"
+    assert cfg.read_text(encoding="utf-8") == _config(("g", _GTFS), ("o", _OTHER))
+    # Nothing changes for a path no dataset has, or with no lines to put.
+    assert mr.put_in_place(cfg, _NETEX, block) is None
+    assert mr.put_in_place(cfg, _OTHER, "  \n") is None
+    assert cfg.read_text(encoding="utf-8") == _config(("g", _GTFS), ("o", _OTHER))
+
+
+def _run_with_reserve(tmp_path: Path, answers: list[SimpleNamespace], **kw):
+    cfg = _pair_config(tmp_path)
+    reserve = {_NETEX: mr.Backup(_GTFS, mr.take_out(cfg, [_GTFS])[_GTFS])}
+    calls: list[str] = []
+    told: list[mr.Refusal] = []
+
+    def attempt() -> SimpleNamespace:
+        calls.append(cfg.read_text(encoding="utf-8"))
+        return answers[len(calls) - 1]
+
+    proc, notes = mr.run_leaving_out_refused(
+        attempt, cfg, error_of=lambda out: out, reserve=reserve, on_refused=told.append, **kw
+    )
+    return proc, notes, calls, told
+
+
+def test_a_refused_dataset_is_replaced_by_its_backup(tmp_path: Path) -> None:
+    proc, notes, calls, told = _run_with_reserve(
+        tmp_path, [_proc(1, f"failed to load {_NETEX}: no line found"), _proc(0)]
+    )
+    assert proc.returncode == 0
+    assert calls == [
+        _config(("n", _NETEX), ("o", _OTHER)),
+        _config(("g", _GTFS), ("o", _OTHER)),
+    ]
+    assert notes == [
+        "motis refused n.zip: no line found. "
+        "Its backup g.zip is read in its place; the import was run again",
+        "motis: 1 feeds replaced by their backup in this build: n.zip by g.zip",
+    ]
+    assert told == [mr.Refusal(_NETEX, "no line found")]
+
+
+def test_a_refused_backup_is_left_out_like_any_feed(tmp_path: Path) -> None:
+    proc, notes, calls, told = _run_with_reserve(
+        tmp_path,
+        [
+            _proc(1, f"failed to load {_NETEX}: no line found"),
+            _proc(1, f"no loader for {_GTFS} found"),
+            _proc(0),
+        ],
+    )
+    assert proc.returncode == 0
+    assert calls[-1] == _config(("o", _OTHER))
+    assert [r.path for r in told] == [_NETEX, _GTFS]
+    assert notes[-2:] == [
+        "motis: 1 feeds replaced by their backup in this build: n.zip by g.zip",
+        "motis: 1 feeds left out of this build, their trips are missing: g.zip",
+    ]
+
+
+def test_the_limit_counts_the_feeds_replaced(tmp_path: Path) -> None:
+    proc, notes, calls, told = _run_with_reserve(
+        tmp_path,
+        [
+            _proc(1, f"failed to load {_NETEX}: no line found"),
+            _proc(1, f"no loader for {_OTHER} found"),
+        ],
+        limit=1,
+    )
+    assert proc.returncode == 1
+    assert len(calls) == 2
+    assert len(told) == 1
+    assert notes[1] == (
+        "motis refused o.zip too, after 1 feeds left out or replaced: the build stops there"
+    )
+
+
+def test_a_listener_that_fails_does_not_stop_the_import(tmp_path: Path) -> None:
+    cfg = _pair_config(tmp_path)
+    answers = [_proc(1, f"no loader for {_OTHER} found"), _proc(0)]
+
+    def attempt() -> SimpleNamespace:
+        return answers.pop(0)
+
+    def listener(_refusal: mr.Refusal) -> None:
+        raise OSError("disk full")
+
+    proc, notes = mr.run_leaving_out_refused(
+        attempt, cfg, error_of=lambda out: out, on_refused=listener
+    )
+    assert proc.returncode == 0
+    assert len(notes) == 2

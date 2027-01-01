@@ -179,3 +179,51 @@ def test_the_session_config_check_accepts_the_four_settings() -> None:
 def test_the_session_config_check_refuses_anything_else(value: object, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         session_config.validate_settings({"motis_import": value})
+
+
+# ─────────────────────── the time to change at a NeTEx stop ───────────────────────
+
+
+def test_a_session_with_a_netex_file_counts_four_minutes(tmp_path: Path) -> None:
+    assert motis_config.change_minutes(tmp_path) == 2  # no inbox at all
+    (tmp_path / "gtfs").mkdir()
+    (tmp_path / "gtfs" / "sncf.zip").write_bytes(b"x")
+    (tmp_path / "netex").mkdir()
+    assert motis_config.change_minutes(tmp_path) == 2
+    (tmp_path / "netex" / "notes.txt").write_bytes(b"x")
+    assert motis_config.change_minutes(tmp_path) == 2
+    (tmp_path / "netex" / "sbb.zip").write_bytes(b"x")
+    assert motis_config.change_minutes(tmp_path) == 4
+
+
+def test_four_minutes_are_written_as_a_timetable_setting(tmp_path: Path) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text(_CONFIG, encoding="utf-8")
+    notes = motis_config.set_change_minutes(config, 4)
+    assert len(notes) == 1
+    assert notes[0].startswith("motis: 4 min to change at a stop whose feed gives no time")
+    lines = _lines(config.read_text(encoding="utf-8"))
+    assert "  default_transfer_time: 4" in lines
+    # Inside the timetable block, before the next top-level key, nothing else touched.
+    assert lines.index("  default_transfer_time: 4") < lines.index("street_routing: true")
+    assert [line for line in lines if "default_transfer_time" not in line] == _lines(_CONFIG)
+    # Written once: a second pass replaces the line.
+    motis_config.set_change_minutes(config, 4)
+    assert config.read_text(encoding="utf-8").count("default_transfer_time") == 1
+
+
+def test_motis_s_own_two_minutes_are_not_written(tmp_path: Path) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text(_CONFIG, encoding="utf-8")
+    assert motis_config.set_change_minutes(config, 2) == []
+    assert config.read_text(encoding="utf-8") == _CONFIG
+
+
+def test_a_configuration_without_a_timetable_gets_no_time_to_change(tmp_path: Path) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("osm: /inbox/s/osm/osm.pbf\nstreet_routing: true\n", encoding="utf-8")
+    notes = motis_config.set_change_minutes(config, 4)
+    assert notes == [
+        "motis: default_transfer_time not written (the configuration has no timetable)"
+    ]
+    assert "default_transfer_time" not in config.read_text(encoding="utf-8")

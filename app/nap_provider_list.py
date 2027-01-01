@@ -14,7 +14,17 @@ Two sources:
                networks), fetched through the `tdg` resolver
                (`app/feed_resolvers.py`), so a publisher's file rotation does
                not break it.
-  elsewhere    one national feed per country, listed in `NATIONAL_FEEDS`.
+  elsewhere    the feeds of `NATIONAL_FEEDS`: a national file, or a rail file
+               and one per region or operator. Several are published in GTFS
+               and in NeTEx.
+
+`Options.prefer_netex` (the owner's choice of 2027-01-01, "NeTEx first, GTFS as
+backup"): where a timetable exists in both formats, the NeTEx file is the
+provider and the GTFS one its backup (`ingestion.BACKUP_FOR`), which a build
+reads only when the NeTEx one cannot be used (`app/timetable_backup.py`).
+Without it the GTFS file alone is taken, as before. In France a NeTEx file is
+paired with a GTFS one only when its dataset holds exactly one of each:
+nothing says which file matches which otherwise.
 
 The modes are read from the catalogue, not guessed from titles as
 `master.nap_importer.classify_modes` does, and are turned into the groups of
@@ -23,20 +33,19 @@ groups is asked for. Nothing is removed from inside a feed here.
 
 Pure: no network, no database. The caller fetches the catalogue
 (`master.nap_importer.fetch_datasets`) and saves the providers. Not wired to
-the API yet; `python -m app.nap_provider_list` prints the list for a saved
-catalogue file.
+`python -m app.nap_provider_list` prints the list for a saved catalogue file.
 """
 
 from __future__ import annotations
 
 import unicodedata
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, Final
 
-from . import modes, sncf_change_times
+from . import ingestion, modes, sncf_change_times
 
 # ───────────────────────── why a feed is left out ─────────────────────────
 
@@ -51,47 +60,252 @@ REASON_TEXTS: Final[dict[str, str]] = {
     "aggregate": "a regional aggregate of feeds that are also published one by one",
     "licence": "its licence is not among those accepted for this list",
     "already_in_session": "the session already has a provider for this feed",
+    "no_timetable": "the catalogue says this NeTEx file holds no timetable",
+    "several_files": (
+        "its dataset holds several files: nothing says which GTFS file it would replace"
+    ),
 }
+
+# The format of a row, as the page shows it.
+GTFS: Final = "GTFS"
+NETEX: Final = "NeTEx"
 
 # ───────────────────────── national feeds outside France ─────────────────────────
 
-# One feed carrying the whole country, every mode. Where a country publishes both, its
-# GTFS is preferred to its NeTEx here: MOTIS reads transfer times from GTFS only.
-NATIONAL_FEEDS: Final[dict[str, dict[str, Any]]] = {
-    "CH": {
-        "id": "CHGTFS",
-        "label": "Switzerland: national timetable, all modes (GTFS)",
-        "groups": modes.ALL_GROUPS,
-        "timetable": {
-            "format": "gtfs",
-            "source": "nap",
-            "resolver": {
-                "type": "permalink",
-                "url": (
-                    "https://data.opentransportdata.swiss/dataset/"
-                    "timetable-{timetable_year}-gtfs2020/permalink"
-                ),
-            },
-        },
-    },
-    # DELFI's file, a new one each week under its date.
-    "DE": {
-        "id": "DEGTFS",
-        "label": "Germany: national timetable, all modes (GTFS)",
-        "groups": modes.ALL_GROUPS,
-        "timetable": {
-            "format": "gtfs",
-            "source": "nap",
-            "resolver": {
-                "type": "dated",
-                "url": (
-                    "https://www.opendata-oepnv.de/fileadmin/datasets/delfi/"
-                    "{date}_fahrplaene_gesamtdeutschland_gtfs.zip"
-                ),
-                "max_days_back": 21,
-            },
-        },
-    },
+
+@dataclass(frozen=True)
+class Feed:
+    """One published file of a country outside France."""
+
+    id: str
+    label: str
+    format: str  # a provider's timetable format (`ingestion.TIMETABLE_FORMATS`)
+    timetable: Mapping[str, Any]  # its source: {"source": "nap", "resolver": …} or a url
+    # The id of the same timetable in the other format, when both are published.
+    twin: str | None = None
+    # The portal that gives the file only to an account, None when it is public.
+    account: str | None = None
+    groups: tuple[str, ...] = modes.ALL_GROUPS
+
+    @property
+    def is_netex(self) -> bool:
+        return self.format != "gtfs"
+
+
+def _nap(resolver: dict[str, Any]) -> dict[str, Any]:
+    return {"source": "nap", "resolver": resolver}
+
+
+def _url(url: str) -> dict[str, Any]:
+    return {"source": "url", "url": url}
+
+
+def _permalink(url: str) -> dict[str, Any]:
+    return _nap({"type": "permalink", "url": url})
+
+
+_AT_ACCOUNT: Final = "Austria's mobility data portal (data.mobilitaetsverbuende.at)"
+_SE_ACCOUNT: Final = "Trafiklab (a key, sent as the query parameter `key`)"
+_RAIL: Final = (modes.GROUP_RAIL,)
+
+
+def _austria(area: str, what: str, netex: int, gtfs: int, groups: tuple[str, ...]) -> list[Feed]:
+    """The two data sets of one Austrian area (docs/nap-feed-resolvers.md,
+    "Austria: the regional data sets"): the same timetable in NeTEx and in GTFS."""
+    base = (
+        "https://data.mobilitaetsverbuende.at/api/public/v1/data-sets/{n}/{{timetable_year}}/file"
+    )
+    ids = (f"AT{area}NETEX", f"AT{area}GTFS")
+    return [
+        Feed(
+            ids[0],
+            f"Austria: {what} (NeTEx)",
+            "netex_epip",
+            _permalink(base.format(n=netex)),
+            twin=ids[1],
+            account=_AT_ACCOUNT,
+            groups=groups,
+        ),
+        Feed(
+            ids[1],
+            f"Austria: {what} (GTFS)",
+            "gtfs",
+            _permalink(base.format(n=gtfs)),
+            twin=ids[0],
+            account=_AT_ACCOUNT,
+            groups=groups,
+        ),
+    ]
+
+
+def _belgium(operator: str, what: str, groups: tuple[str, ...]) -> Feed:
+    """An operator's NeTEx file on Belgium's access point; no account."""
+    return Feed(
+        f"BE{operator.upper()}NETEX",
+        f"Belgium: {what} (NeTEx)",
+        "netex_epip",
+        _url(
+            "https://belgianmobilityversioned.blob.core.windows.net/netex/production/"
+            f"netex-{operator}-latest.zip"
+        ),
+        groups=groups,
+    )
+
+
+_LOCAL: Final = tuple(g for g in modes.ALL_GROUPS if g not in (modes.GROUP_RAIL, modes.GROUP_AIR))
+
+# The sources were probed on 2027-01-01 (address, size, whether an account is
+# asked); what each file holds was not opened. A file in both formats names its
+# twin. Sweden's two files answer 403 without a Trafiklab key.
+NATIONAL_FEEDS: Final[dict[str, tuple[Feed, ...]]] = {
+    "AT": (
+        *_austria("RAIL", "railways", 67, 66, _RAIL),
+        *_austria("VOR", "Eastern region (VOR)", 59, 52, _LOCAL),
+        *_austria("STMK", "Styria", 60, 53, _LOCAL),
+        *_austria("SBG", "Salzburg", 61, 54, _LOCAL),
+        *_austria("KTN", "Carinthia", 62, 55, _LOCAL),
+        *_austria("OOE", "Upper Austria", 63, 56, _LOCAL),
+        *_austria("TIROL", "Tyrol", 64, 57, _LOCAL),
+        *_austria("VBG", "Vorarlberg", 65, 58, _LOCAL),
+        *_austria("LINZ", "Linz AG", 68, 69, _LOCAL),
+    ),
+    "BE": (
+        _belgium("nmbssncb", "NMBS/SNCB, railways", _RAIL),
+        _belgium("delijn", "De Lijn, Flanders", _LOCAL),
+        _belgium("tec", "TEC, Wallonia", _LOCAL),
+        _belgium("stibmivb", "STIB/MIVB, Brussels", _LOCAL),
+    ),
+    "CH": (
+        Feed(
+            "CHNETEX",
+            "Switzerland: national timetable, all modes (NeTEx)",
+            "netex_epip",
+            _permalink(
+                "https://data.opentransportdata.swiss/dataset/"
+                "timetablenetex_{timetable_year}/permalink"
+            ),
+            twin="CHGTFS",
+        ),
+        Feed(
+            "CHGTFS",
+            "Switzerland: national timetable, all modes (GTFS)",
+            "gtfs",
+            _permalink(
+                "https://data.opentransportdata.swiss/dataset/"
+                "timetable-{timetable_year}-gtfs2020/permalink"
+            ),
+            twin="CHNETEX",
+        ),
+    ),
+    # DELFI's files, new ones each week under their date.
+    "DE": (
+        Feed(
+            "DENETEX",
+            "Germany: national timetable, all modes (NeTEx)",
+            "netex_epip",
+            _nap(
+                {
+                    "type": "dated",
+                    "url": (
+                        "https://www.opendata-oepnv.de/fileadmin/datasets/delfi/"
+                        "{date}_fahrplaene_gesamtdeutschland.zip"
+                    ),
+                    "max_days_back": 21,
+                }
+            ),
+            twin="DEGTFS",
+        ),
+        Feed(
+            "DEGTFS",
+            "Germany: national timetable, all modes (GTFS)",
+            "gtfs",
+            _nap(
+                {
+                    "type": "dated",
+                    "url": (
+                        "https://www.opendata-oepnv.de/fileadmin/datasets/delfi/"
+                        "{date}_fahrplaene_gesamtdeutschland_gtfs.zip"
+                    ),
+                    "max_days_back": 21,
+                }
+            ),
+            twin="DENETEX",
+        ),
+    ),
+    # Rejseplanen's NeTEx is given to an account of the Danish access point only.
+    "DK": (
+        Feed(
+            "DKGTFS",
+            "Denmark: national timetable, all modes (GTFS)",
+            "gtfs",
+            _url("https://www.rejseplanen.info/labs/GTFS.zip"),
+        ),
+    ),
+    "LU": (
+        Feed(
+            "LUNETEX",
+            "Luxembourg: national timetable, all modes (NeTEx)",
+            "netex_epip",
+            _nap(
+                {
+                    "type": "udata",
+                    "api": "https://data.public.lu/api/1",
+                    "dataset_id": "56fbd4e5855e9b6a1088f54e",
+                    "title_regex": r"^netex-\d{8}-\d{8}\.zip$",
+                }
+            ),
+        ),
+    ),
+    # The NeTEx of the Dutch operators is one dated file each, which no resolver reads yet.
+    "NL": (
+        Feed(
+            "NLGTFS",
+            "Netherlands: national timetable, all modes (GTFS)",
+            "gtfs",
+            _url("https://gtfs.ovapi.nl/nl/gtfs-nl.zip"),
+        ),
+    ),
+    # Entur's national files; the NeTEx one is in the Nordic profile.
+    "NO": (
+        Feed(
+            "NONETEX",
+            "Norway: national timetable, all modes (NeTEx)",
+            "netex_nordic",
+            _url(
+                "https://storage.googleapis.com/marduk-production/outbound/netex/"
+                "rb_norway-aggregated-netex.zip"
+            ),
+            twin="NOGTFS",
+        ),
+        Feed(
+            "NOGTFS",
+            "Norway: national timetable, all modes (GTFS)",
+            "gtfs",
+            _url(
+                "https://storage.googleapis.com/marduk-production/outbound/gtfs/"
+                "rb_norway-aggregated-gtfs.zip"
+            ),
+            twin="NONETEX",
+        ),
+    ),
+    "SE": (
+        Feed(
+            "SENETEX",
+            "Sweden: national timetable, all modes (NeTEx)",
+            "netex_nordic",
+            _url("https://opendata.samtrafiken.se/netex-sweden/sweden.zip"),
+            twin="SEGTFS",
+            account=_SE_ACCOUNT,
+        ),
+        Feed(
+            "SEGTFS",
+            "Sweden: national timetable, all modes (GTFS)",
+            "gtfs",
+            _url("https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"),
+            twin="SENETEX",
+            account=_SE_ACCOUNT,
+        ),
+    ),
 }
 
 FRANCE: Final = "FR"
@@ -113,6 +327,12 @@ class Options:
     # Licence codes accepted (the catalogue's own words: lov2, odc-odbl...).
     # None accepts every licence; the row still shows it.
     licences: frozenset[str] | None = None
+    # Where a timetable is published in both formats: the NeTEx file is the
+    # provider and the GTFS one its backup. False: the GTFS file alone.
+    prefer_netex: bool = False
+    # A saved credential per country, for the feeds of a portal that asks for
+    # an account (`Feed.account`): {"AT": "<credential id>"}.
+    credentials: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -135,6 +355,13 @@ class Row:
     # current version beside the next): only a person can tell, so it is flagged.
     shares_dataset: bool = False
     provider: dict[str, Any] | None = None
+    format: str = GTFS
+    # The session's provider for this feed: the one to add, or the one it has.
+    feed_id: str | None = None
+    # The provider this feed is the backup of (its id in the session).
+    backup_for: str | None = None
+    # The portal that gives this file to an account only.
+    account: str | None = None
 
     @property
     def kept(self) -> bool:
@@ -144,10 +371,29 @@ class Row:
 @dataclass(frozen=True)
 class ProviderList:
     rows: tuple[Row, ...]
+    # Providers the session already has that become backups: {their id: the
+    # id of the provider they back up}.
+    links: Mapping[str, str] = field(default_factory=dict)
+    existing_ids: frozenset[str] = frozenset()
 
     @property
     def providers(self) -> list[dict[str, Any]]:
         return [r.provider for r in self.rows if r.kept and r.provider is not None]
+
+    def chosen(
+        self, provider_ids: Iterable[str] | None
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        """What adding the rows left ticked does (`None`: every kept row): the
+        providers to add, and the providers of the session to mark as backups.
+        A backup whose other provider is neither added nor in the session is
+        added as a provider like any other."""
+        ticked = None if provider_ids is None else set(provider_ids)
+        providers = [dict(p) for p in self.providers if ticked is None or p["id"] in ticked]
+        present = {p["id"] for p in providers} | self.existing_ids
+        for p in providers:
+            if p.get(ingestion.BACKUP_FOR) not in present:
+                p.pop(ingestion.BACKUP_FOR, None)
+        return providers, {old: new for old, new in self.links.items() if new in present}
 
     def totals(self) -> dict[str, Any]:
         kept = [r for r in self.rows if r.kept]
@@ -161,6 +407,10 @@ class ProviderList:
             "kept_by_licence": dict(
                 sorted(Counter(r.licence or "not stated" for r in kept).items())
             ),
+            "kept_by_format": dict(sorted(Counter(r.format for r in kept).items())),
+            "backups_kept": sum(1 for r in kept if r.backup_for),
+            "made_backup_in_session": len(self.links),
+            "kept_needing_an_account": sum(1 for r in kept if r.account),
             "skipped_by_reason": dict(
                 sorted(Counter(r.reason or "" for r in self.rows if not r.kept).items())
             ),
@@ -204,14 +454,28 @@ def resource_groups(resource: dict[str, Any]) -> tuple[str, ...]:
     return tuple(g for g in modes.ALL_GROUPS if g in found)
 
 
-def _is_main_gtfs(resource: object) -> bool:
+def _is_main(resource: object, fmt: str) -> bool:
     return (
         isinstance(resource, dict)
-        and str(resource.get("format") or "").strip().lower() == "gtfs"
+        and str(resource.get("format") or "").strip().lower() == fmt
         and resource.get("type") == "main"
         and isinstance(resource.get("id"), int)
         and not isinstance(resource.get("id"), bool)
     )
+
+
+def _is_main_gtfs(resource: object) -> bool:
+    return _is_main(resource, "gtfs")
+
+
+def _holds_no_timetable(resource: dict[str, Any]) -> bool:
+    """True when the catalogue lists what a NeTEx file holds and timetables are
+    not in it (a file of stops or of lines). False when it says nothing."""
+    stated = _dict(_dict(resource.get("metadata")).get("features")).get("timetables")
+    if isinstance(stated, bool):
+        return not stated
+    listed = resource.get("features")
+    return isinstance(listed, list) and bool(listed) and "timetables" not in listed
 
 
 def _dict(value: object) -> dict[str, Any]:
@@ -257,8 +521,16 @@ def _skip_reason(
 
 
 def _french_row(
-    dataset: dict[str, Any], resource: dict[str, Any], several: bool, options: Options
+    dataset: dict[str, Any],
+    resource: dict[str, Any],
+    several: bool,
+    options: Options,
+    *,
+    netex: bool = False,
+    unpaired: bool = False,
 ) -> Row:
+    """The row of one main resource. `netex`: a NeTEx file (French profile,
+    `netex_fr`); `unpaired`: one whose GTFS counterpart cannot be told."""
     metadata = _dict(resource.get("metadata"))
     stats = _dict(metadata.get("stats"))
     row_groups = resource_groups(resource)
@@ -269,6 +541,11 @@ def _french_row(
     country = dataset_country(dataset)
     label = _label(dataset, resource, several)
     reason = _skip_reason(row_groups, resource, last_day, aggregate, licence, options)
+    if netex and reason is None:
+        if _holds_no_timetable(resource):
+            reason = "no_timetable"
+        elif unpaired:
+            reason = "several_files"
     provider: dict[str, Any] | None = None
     if reason is None:
         provider = {
@@ -278,7 +555,7 @@ def _french_row(
             "label": label,
             "country_iso": country,
             "timetable": {
-                "format": "gtfs",
+                "format": "netex_fr" if netex else "gtfs",
                 "source": "nap",
                 "resolver": {
                     "type": "tdg",
@@ -287,7 +564,9 @@ def _french_row(
                 },
             },
         }
-        if dataset.get("slug") == sncf_change_times.TIMETABLE_DATASET:
+        # SNCF's own times to change go with its GTFS file: MOTIS reads no
+        # time to change for a NeTEx stop.
+        if dataset.get("slug") == sncf_change_times.TIMETABLE_DATASET and not netex:
             provider["mct_url"] = sncf_change_times.URL
     return Row(
         status=KEPT if reason is None else SKIPPED,
@@ -299,59 +578,117 @@ def _french_row(
         first_day=first_day,
         last_day=last_day,
         trips=_count(stats.get("trips_count")),
-        stops=_count(stats.get("stops_count")),
+        stops=_count(stats.get("stop_places_count" if netex else "stops_count")),
         aggregate=aggregate,
         shares_dataset=several,
         provider=provider,
+        format=NETEX if netex else GTFS,
+        feed_id=provider["id"] if provider else None,
     )
+
+
+def _as_backup(row: Row, of: Row) -> Row:
+    """`row` as the backup of `of`, when both are kept."""
+    if row.provider is None or of.provider is None:
+        return row
+    return replace(
+        row,
+        provider={**row.provider, ingestion.BACKUP_FOR: of.provider["id"]},
+        backup_for=of.provider["id"],
+    )
+
+
+def _dataset_rows(dataset: dict[str, Any], options: Options) -> list[Row]:
+    resources = dataset.get("resources")
+    listed = resources if isinstance(resources, list) else []
+    gtfs = [r for r in listed if _is_main_gtfs(r)]
+    netex = [r for r in listed if _is_main(r, "netex")] if options.prefer_netex else []
+    gtfs_rows = [_french_row(dataset, r, len(gtfs) > 1, options) for r in gtfs]
+    if not netex:
+        return gtfs_rows
+    # One file of each: the NeTEx one is the provider, the GTFS one its backup.
+    # No GTFS file: each NeTEx file is a provider. Anything else cannot be paired.
+    unpaired = bool(gtfs) and (len(gtfs) > 1 or len(netex) > 1)
+    netex_rows = [
+        _french_row(dataset, r, len(netex) > 1, options, netex=True, unpaired=unpaired)
+        for r in netex
+    ]
+    if len(gtfs_rows) == 1 and len(netex_rows) == 1:
+        gtfs_rows = [_as_backup(gtfs_rows[0], netex_rows[0])]
+    return netex_rows + gtfs_rows
 
 
 def french_rows(datasets: Iterable[object], options: Options) -> list[Row]:
     """One row per main GTFS resource of the catalogue's public-transport
-    datasets whose country is asked for. Datasets of another kind (shared
-    bikes, car-pooling areas...) and datasets without a GTFS file give no row."""
+    datasets whose country is asked for, and with `prefer_netex` one per main
+    NeTEx resource too. Datasets of another kind (shared bikes, car-pooling
+    areas...) and datasets without a timetable file give no row."""
     rows: list[Row] = []
     for dataset in datasets:
         if not isinstance(dataset, dict) or dataset.get("type") != _TDG_TYPE:
             continue
         if dataset_country(dataset) not in options.countries:
             continue
-        resources = dataset.get("resources")
-        mains = [r for r in resources if _is_main_gtfs(r)] if isinstance(resources, list) else []
-        rows.extend(_french_row(dataset, r, len(mains) > 1, options) for r in mains)
+        rows.extend(_dataset_rows(dataset, options))
     return rows
 
 
 # ───────────────────────── national feeds ─────────────────────────
 
 
+def _national_provider(country: str, feed: Feed, options: Options) -> dict[str, Any]:
+    timetable: dict[str, Any] = {"format": feed.format, **feed.timetable}
+    if "resolver" in timetable:
+        timetable["resolver"] = dict(timetable["resolver"])
+    provider: dict[str, Any] = {
+        "id": feed.id,
+        "label": feed.label,
+        "country_iso": country,
+        "timetable": timetable,
+    }
+    credential = options.credentials.get(country) if feed.account else None
+    if credential:
+        provider["timetable_credential_id"] = credential
+    return provider
+
+
+def _listed(feed: Feed, by_id: Mapping[str, Feed], options: Options) -> tuple[bool, str | None]:
+    """(whether the feed is in the list, the feed it is the backup of)."""
+    twin = by_id.get(feed.twin or "")
+    if twin is None:
+        return True, None
+    if options.prefer_netex:
+        return True, None if feed.is_netex else twin.id
+    return not feed.is_netex, None
+
+
 def national_rows(options: Options) -> list[Row]:
     rows: list[Row] = []
     for country in options.countries:
-        feed = NATIONAL_FEEDS.get(country)
-        if feed is None:
-            continue
-        wanted = bool(set(feed["groups"]) & set(options.groups))
-        rows.append(
-            Row(
-                status=KEPT if wanted else SKIPPED,
-                reason=None if wanted else "other_modes",
-                country=country,
-                label=feed["label"],
-                groups=tuple(feed["groups"]),
-                provider={
-                    "id": feed["id"],
-                    "label": feed["label"],
-                    "country_iso": country,
-                    "timetable": {
-                        **feed["timetable"],
-                        "resolver": dict(feed["timetable"]["resolver"]),
-                    },
-                }
-                if wanted
-                else None,
+        feeds = NATIONAL_FEEDS.get(country, ())
+        by_id = {f.id: f for f in feeds}
+        for feed in feeds:
+            listed, backup_for = _listed(feed, by_id, options)
+            if not listed:
+                continue
+            wanted = bool(set(feed.groups) & set(options.groups))
+            provider = _national_provider(country, feed, options) if wanted else None
+            if provider is not None and backup_for:
+                provider[ingestion.BACKUP_FOR] = backup_for
+            rows.append(
+                Row(
+                    status=KEPT if wanted else SKIPPED,
+                    reason=None if wanted else "other_modes",
+                    country=country,
+                    label=feed.label,
+                    groups=feed.groups,
+                    provider=provider,
+                    format=NETEX if feed.is_netex else GTFS,
+                    feed_id=feed.id if wanted else None,
+                    backup_for=backup_for if wanted else None,
+                    account=feed.account,
+                )
             )
-        )
     return rows
 
 
@@ -361,6 +698,31 @@ def national_rows(options: Options) -> list[Row]:
 def covered_countries() -> tuple[str, ...]:
     """The countries a list can be generated for today."""
     return tuple(sorted({FRANCE, *NATIONAL_FEEDS}))
+
+
+def accounts_by_country() -> dict[str, str]:
+    """The countries with a feed its portal gives to an account only, and
+    that portal."""
+    found: dict[str, str] = {}
+    for country, feeds in sorted(NATIONAL_FEEDS.items()):
+        for feed in feeds:
+            if feed.account:
+                found.setdefault(country, feed.account)
+    return found
+
+
+def check_credentials(value: Mapping[str, str] | None, countries: Iterable[str]) -> dict[str, str]:
+    """An operator's credential per country, kept for the countries asked
+    for. ValueError on a key that is not one of them."""
+    asked = set(countries)
+    out: dict[str, str] = {}
+    for country, credential in (value or {}).items():
+        code = str(country).strip().upper()
+        if code not in asked:
+            raise ValueError(f"credentials: {country!r} is not one of the countries asked for")
+        if str(credential).strip():
+            out[code] = str(credential).strip()
+    return out
 
 
 def check_options(
@@ -384,12 +746,62 @@ def check_options(
 
 
 def _feed_key(provider: dict[str, Any]) -> str | None:
-    """What identifies the feed behind a provider: its resolver."""
+    """What identifies the feed behind a provider: its resolver, or its address."""
     timetable = provider.get("timetable")
-    resolver = timetable.get("resolver") if isinstance(timetable, dict) else None
-    if not isinstance(resolver, dict):
+    if not isinstance(timetable, dict):
         return None
-    return "|".join(f"{k}={resolver[k]}" for k in sorted(resolver))
+    resolver = timetable.get("resolver")
+    if isinstance(resolver, dict):
+        return "|".join(f"{k}={resolver[k]}" for k in sorted(resolver))
+    url = timetable.get("url")
+    return f"url={url}" if isinstance(url, str) and url else None
+
+
+def _in_session(rows: list[Row], existing: Sequence[dict[str, Any]]) -> list[Row]:
+    """The rows, those the session already has a provider for marked so, each
+    with the id its feed has in the session (`feed_id`)."""
+    by_key = {k: str(p.get("id")) for p in existing if (k := _feed_key(p)) is not None}
+    have_ids = {p.get("id") for p in existing}
+    out: list[Row] = []
+    for row in rows:
+        p = row.provider
+        if p is not None:
+            had = by_key.get(_feed_key(p) or "") or (p["id"] if p["id"] in have_ids else None)
+            if had is not None:
+                row = replace(
+                    row, status=SKIPPED, reason="already_in_session", provider=None, feed_id=had
+                )
+        out.append(row)
+    return out
+
+
+def _with_backups(
+    rows: list[Row], generated: Mapping[str, str]
+) -> tuple[list[Row], dict[str, str]]:
+    """Each backup named by the id its other provider has in the session
+    (`generated`: the id a feed was generated with to the id it has), and the
+    providers of the session that become backups. A feed whose other provider
+    is not in the list is no backup."""
+    out: list[Row] = []
+    links: dict[str, str] = {}
+    for row in rows:
+        of = generated.get(row.backup_for or "")
+        if row.backup_for and of is None:
+            row = replace(row, backup_for=None, provider=_without_link(row.provider))
+        elif of is not None and row.provider is not None:
+            row = replace(row, backup_for=of, provider={**row.provider, ingestion.BACKUP_FOR: of})
+        elif of is not None:
+            row = replace(row, backup_for=of)
+            if row.reason == "already_in_session" and row.feed_id:
+                links[row.feed_id] = of
+        out.append(row)
+    return out, links
+
+
+def _without_link(provider: dict[str, Any] | None) -> dict[str, Any] | None:
+    if provider is None:
+        return None
+    return {k: v for k, v in provider.items() if k != ingestion.BACKUP_FOR}
 
 
 def generate(
@@ -408,16 +820,24 @@ def generate(
     rows = national_rows(options)
     if FRANCE in options.countries:
         rows += french_rows(french_catalogue, options)
-    have_keys = {k for p in existing_providers if (k := _feed_key(p)) is not None}
-    have_ids = {p.get("id") for p in existing_providers}
-    out: list[Row] = []
-    for row in rows:
-        p = row.provider
-        if p is not None and (_feed_key(p) in have_keys or p["id"] in have_ids):
-            row = replace(row, status=SKIPPED, reason="already_in_session", provider=None)
-        out.append(row)
+    # The id each feed was generated with, before the session's own is read.
+    first_ids = [r.provider["id"] if r.provider else None for r in rows]
+    placed = _in_session(rows, existing_providers)
+    generated = {
+        first: row.feed_id
+        for first, row in zip(first_ids, placed, strict=True)
+        if first and row.feed_id
+    }
+    out, links = _with_backups(placed, generated)
+    # A provider of the session that is already a backup is left as it is.
+    already = {str(p.get("id")) for p in existing_providers if p.get(ingestion.BACKUP_FOR)}
+    links = {old: new for old, new in links.items() if old not in already}
     out.sort(key=lambda r: (r.country, not r.kept, -(r.trips or 0), r.label))
-    return ProviderList(rows=tuple(out))
+    return ProviderList(
+        rows=tuple(out),
+        links=links,
+        existing_ids=frozenset(str(p.get("id")) for p in existing_providers),
+    )
 
 
 # ───────────────────────── command line ─────────────────────────
@@ -445,6 +865,11 @@ def _main() -> int:
     )
     parser.add_argument("--include-aggregates", action="store_true")
     parser.add_argument("--include-expired", action="store_true")
+    parser.add_argument(
+        "--prefer-netex",
+        action="store_true",
+        help="NeTEx first where both formats are published, the GTFS file as its backup",
+    )
     parser.add_argument("--rows", action="store_true", help="print one line per feed")
     args = parser.parse_args()
 
@@ -453,14 +878,16 @@ def _main() -> int:
         args.modes.split(",") if args.modes else None,
         include_aggregates=args.include_aggregates,
         include_expired=args.include_expired,
+        prefer_netex=args.prefer_netex,
     )
     catalogue = json.loads(args.catalogue.read_text(encoding="utf-8")) if args.catalogue else []
     result = generate(options, french_catalogue=catalogue)
     if args.rows:
         for r in result.rows:
             what = "kept" if r.kept else f"skipped ({r.reason})"
+            what += f", backup of {r.backup_for}" if r.backup_for else ""
             print(
-                f"{r.country}  {what:28}  {'+'.join(r.groups) or '?':22}  "
+                f"{r.country}  {r.format:5}  {what:44}  {'+'.join(r.groups) or '?':22}  "
                 f"{r.licence or '-':12}  {r.last_day or '-':10}  {r.trips or 0:>8}  "
                 f"{'*' if r.shares_dataset else ' '} {r.label}"
             )

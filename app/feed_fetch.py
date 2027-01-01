@@ -67,10 +67,15 @@ from . import detect, netex_structure, station_extract_common
 log = logging.getLogger(__name__)
 
 # Kinds whose file must be a timetable archive `detect.detect` recognises.
-TIMETABLE_KINDS: frozenset[str] = frozenset({"GTFS", "NeTEx-EPIP", "NeTEx-Nordic"})
+TIMETABLE_KINDS: frozenset[str] = frozenset({"GTFS", "NeTEx-EPIP", "NeTEx-Nordic", "NeTEx-FR"})
 # Both NeTEx profiles dispatch into the same netex/ slot and `detect` cannot
 # tell them apart reliably — either one satisfies the other.
-_NETEX_KINDS: frozenset[str] = frozenset({"NeTEx-EPIP", "NeTEx-Nordic"})
+_PLAIN_NETEX_KINDS: frozenset[str] = frozenset({"NeTEx-EPIP", "NeTEx-Nordic"})
+# A provider of format `netex_fr` (`ingestion.FRENCH_NETEX_KIND`, MOTIS sessions
+# only): the French profile, whatever `detect` makes of its file names.
+_FRENCH_NETEX_KIND = "NeTEx-FR"
+_FRENCH_DETECTED: frozenset[str] = frozenset({"NeTEx-FR-Horaires", "NeTEx-FR-Arrets"})
+_NETEX_KINDS: frozenset[str] = _PLAIN_NETEX_KINDS | {_FRENCH_NETEX_KIND}
 # CSV kinds, loaded into the DB rather than a build slot (a CSV or a zip of CSVs).
 _CSV_KINDS: frozenset[str] = frozenset({"SNCF-MCT", "SNCF-Stations"})
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -297,8 +302,10 @@ def _is_bare_xml(head: bytes) -> bool:
 
 
 def _kind_matches(declared: str, detected: str) -> bool:
-    if declared in _NETEX_KINDS:
-        return detected in _NETEX_KINDS
+    if declared == _FRENCH_NETEX_KIND:
+        return detected in _PLAIN_NETEX_KINDS or detected in _FRENCH_DETECTED
+    if declared in _PLAIN_NETEX_KINDS:
+        return detected in _PLAIN_NETEX_KINDS
     return detected == declared
 
 

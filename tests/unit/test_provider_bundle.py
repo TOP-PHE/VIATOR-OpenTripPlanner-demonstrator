@@ -154,17 +154,17 @@ class TestNormalizeProviders:
         assert out[0]["country_iso"] == "FR"
 
     def test_invalid_timetable_format_rejected(self):
-        """OTP can't read NeTEx-FR; we reject that format explicitly."""
+        """A format VIATOR does not know is refused, and the message names the valid ones."""
         from app.ingestion import normalize_providers
 
-        with pytest.raises(ValueError, match="NeTEx-FR is intentionally excluded"):
+        with pytest.raises(ValueError, match=r"format='netex_xx' must be one of .*netex_fr"):
             normalize_providers(
                 {
                     "sources": {
                         "providers": [
                             {
                                 "id": "SNCF",
-                                "timetable": {"format": "netex_fr", "url": "https://a/x.zip"},
+                                "timetable": {"format": "netex_xx", "url": "https://a/x.zip"},
                             }
                         ]
                     }

@@ -16,6 +16,7 @@ Phase-A.5 wiring (this file):
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import hashlib
 import json
@@ -351,6 +352,8 @@ def patch_session(
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             _refuse_new_derived_formats(providers, s.config or {})
+            if problem := ingestion.motis_only_problem(providers, s.engine):
+                raise HTTPException(400, problem)
             # Country-gate: every provider that declares country_iso=X must
             # have at least one master_stations row with country_iso=X, or X
             # must be a country the station module serves (D-R12 B; asked
@@ -808,6 +811,13 @@ async def upload_to_session(
                 "(add and save the provider card first)",
             )
         fmt = match["timetable"]["format"]
+        if fmt in ingestion.MOTIS_ONLY_FORMATS:
+            staged_path.unlink(missing_ok=True)
+            raise HTTPException(
+                400,
+                f"provider {provider_id!r} ({fmt}) takes its file from a download only; "
+                "no file can be uploaded into it",
+            )
         expected_kind = ingestion.TIMETABLE_FORMAT_DETAILS[fmt]["kind"]
         if detected != expected_kind:
             staged_path.unlink(missing_ok=True)
@@ -2924,9 +2934,20 @@ def _save_imported(
 # ──── provider list generated from the NAPs (app/nap_provider_list.py) ────
 
 
+_NETEX_FIRST_ENGINE = SessionEngine.MOTIS.value
+_NETEX_FIRST_REFUSED = (
+    "NeTEx first is for a MOTIS session: only a MOTIS build reads one file of a timetable "
+    "published in both formats. This session's engine would read both."
+)
+
+
 class GenerateProvidersOptions(BaseModel):
     countries: list[str]
     groups: list[str]
+    # "NeTEx first, GTFS as backup" can be asked for: a MOTIS session.
+    netex_first: bool = False
+    # Country -> the portal that gives its files to an account only.
+    accounts: dict[str, str] = Field(default_factory=dict)
 
 
 class GenerateProvidersBody(BaseModel):
@@ -2952,6 +2973,18 @@ class GenerateProvidersBody(BaseModel):
     )
     provider_ids: list[str] | None = Field(default=None, max_length=5000)
     preview: bool = True
+    prefer_netex: bool = Field(
+        default=False,
+        description=(
+            "Where a timetable is published in both formats, the NeTEx file is the "
+            "provider and the GTFS one its backup. MOTIS sessions only."
+        ),
+    )
+    credentials: dict[str, str] | None = Field(
+        default=None,
+        max_length=20,
+        description="A saved credential per country, for a portal that asks for an account.",
+    )
 
 
 class GeneratedFeed(BaseModel):
@@ -2969,12 +3002,21 @@ class GeneratedFeed(BaseModel):
     aggregate: bool
     shares_dataset: bool
     provider_id: str | None
+    format: str = nap_provider_list.GTFS
+    # The provider this feed is, or becomes, the backup of.
+    backup_for: str | None = None
+    # The portal that gives this file to an account only, and whether the
+    # provider to add carries a credential for it.
+    account: str | None = None
+    has_credential: bool = False
 
 
 class GenerateProvidersResponse(BaseModel):
     feeds: list[GeneratedFeed]
     totals: dict[str, Any]
     added: list[str]
+    # Providers the session had that are now backups of an added one.
+    made_backup: list[str] = Field(default_factory=list)
     warnings: list[str]
     preview: bool
     # The saved config after an add, so the page can refresh its Configure
@@ -2998,6 +3040,10 @@ def _generated_feed(row: nap_provider_list.Row) -> GeneratedFeed:
         aggregate=row.aggregate,
         shares_dataset=row.shares_dataset,
         provider_id=row.provider["id"] if row.provider else None,
+        format=row.format,
+        backup_for=row.backup_for,
+        account=row.account,
+        has_credential=bool(row.provider and row.provider.get("timetable_credential_id")),
     )
 
 
@@ -3007,10 +3053,14 @@ def generate_providers_options(
     db: Annotated[DbSession, Depends(get_db)],
     _: Annotated[CurrentUser, Depends(require_platform_admin)],
 ) -> GenerateProvidersOptions:
-    """The countries a list can be generated for, and the mode groups."""
-    _session_or_404(db, sid)
+    """The countries a list can be generated for, the mode groups, whether
+    NeTEx first can be asked for, and the portals that ask for an account."""
+    s = _session_or_404(db, sid)
     return GenerateProvidersOptions(
-        countries=list(nap_provider_list.covered_countries()), groups=list(modes.ALL_GROUPS)
+        countries=list(nap_provider_list.covered_countries()),
+        groups=list(modes.ALL_GROUPS),
+        netex_first=s.engine == _NETEX_FIRST_ENGINE,
+        accounts=nap_provider_list.accounts_by_country(),
     )
 
 
@@ -3038,8 +3088,15 @@ async def generate_providers(
     session with the same validation, country gate, staleness mark and audit
     entry as the NAP import. Nothing is downloaded: the operator refreshes
     afterwards.
+
+    With `prefer_netex` (a MOTIS session only), a timetable published in both
+    formats is listed twice: its NeTEx file as the provider, its GTFS file as
+    the backup. A GTFS provider the session already has becomes the backup of
+    the NeTEx one added beside it; nothing is removed.
     """
     s = await db_step(_session_or_404, db, sid)
+    if body.prefer_netex and s.engine != _NETEX_FIRST_ENGINE:
+        raise HTTPException(400, _NETEX_FIRST_REFUSED)
     try:
         options = nap_provider_list.check_options(
             body.countries,
@@ -3047,6 +3104,11 @@ async def generate_providers(
             include_aggregates=body.include_aggregates,
             include_expired=body.include_expired,
             licences=None if body.licences is None else frozenset(body.licences),
+            prefer_netex=body.prefer_netex,
+        )
+        options = dataclasses.replace(
+            options,
+            credentials=nap_provider_list.check_credentials(body.credentials, options.countries),
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -3063,19 +3125,19 @@ async def generate_providers(
             feeds=feeds, totals=result.totals(), added=[], warnings=[], preview=True
         )
 
-    chosen = result.providers
-    if body.provider_ids is not None:
-        ticked = set(body.provider_ids)
-        chosen = [p for p in chosen if p["id"] in ticked]
+    chosen, links = result.chosen(body.provider_ids)
     if not chosen:
         return GenerateProvidersResponse(
             feeds=feeds, totals=result.totals(), added=[], warnings=[], preview=False
         )
-    new_config, country_warning = await _add_generated(db, s, chosen, options, actor, request)
+    new_config, country_warning = await _add_generated(
+        db, s, _Generated(chosen, links, options), actor, request
+    )
     return GenerateProvidersResponse(
         feeds=feeds,
         totals=result.totals(),
         added=[p["id"] for p in chosen],
+        made_backup=sorted(links),
         warnings=[country_warning] if country_warning else [],
         preview=False,
         config=new_config,
@@ -3098,11 +3160,27 @@ async def _french_catalogue(options: nap_provider_list.Options) -> list[dict[str
         ) from exc
 
 
+@dataclasses.dataclass(frozen=True)
+class _Generated:
+    """What an add of generated feeds does: the providers to add, the
+    session's providers that become backups ({their id: the provider they
+    back up}), and the options the list was generated with."""
+
+    chosen: list[dict[str, Any]]
+    links: dict[str, str]
+    options: nap_provider_list.Options
+
+
+def _marked_as_backup(provider: object, links: dict[str, str]) -> object:
+    if isinstance(provider, dict) and provider.get("id") in links:
+        return {**provider, ingestion.BACKUP_FOR: links[provider["id"]]}
+    return provider
+
+
 async def _add_generated(
     db: DbSession,
     s: SessionRow,
-    chosen: list[dict[str, Any]],
-    options: nap_provider_list.Options,
+    generated: _Generated,
     actor: CurrentUser,
     request: Request,
 ) -> tuple[dict[str, Any], str | None]:
@@ -3110,15 +3188,18 @@ async def _add_generated(
     saves its own: (the saved config, the country gate's warning)."""
     if actor.id is None:
         raise HTTPException(400, "Adding generated providers requires a JWT-authenticated actor")
+    chosen, links, options = generated.chosen, generated.links, generated.options
     existing = (s.config or {}).get("sources", {}).get("providers") or []
     new_config = dict(s.config or {})
     sources = dict(new_config.get("sources") or {})
-    sources["providers"] = [*existing, *chosen]
+    sources["providers"] = [*(_marked_as_backup(p, links) for p in existing), *chosen]
     new_config["sources"] = sources
     try:
         providers_canon = ingestion.normalize_providers(new_config)
     except ValueError as exc:
         raise HTTPException(400, f"Generated providers failed validation: {exc}") from exc
+    if problem := ingestion.motis_only_problem(providers_canon, s.engine):
+        raise HTTPException(400, problem)
     country_warning = await _import_country_warning(db, s, providers_canon)
     sources["providers"] = providers_canon
     staleness.mark_sources_changed(new_config)
@@ -3137,6 +3218,8 @@ async def _add_generated(
             "include_aggregates": options.include_aggregates,
             "include_expired": options.include_expired,
             "licences": None if options.licences is None else sorted(options.licences),
+            "prefer_netex": options.prefer_netex,
+            "made_backup_ids": sorted(links),
             "added_count": len(added),
             "added_ids": added,
         },
