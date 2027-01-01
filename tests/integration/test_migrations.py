@@ -779,3 +779,52 @@ def test_hafas_places_revision_up_down_up_and_its_checks(alembic_cfg: Config) ->
     assert not (_HAFAS_TABLES & set(inspect(engine).get_table_names()))
     command.upgrade(alembic_cfg, "head")
     assert set(inspect(engine).get_table_names()) >= _HAFAS_TABLES
+
+
+# ── 20261224_1200_stmt_stats_vacuum: what statements cost, VACUUM sooner ──
+
+_STATEMENT_STATS = "20261224_1200_stmt_stats_vacuum"
+_CHURN_TABLES = (
+    "journey_searches",
+    "journey_search_executions",
+    "journey_trips",
+    "network_coverage_results",
+)
+
+
+def _autovacuum_options(engine: Any) -> dict[str, tuple[str, ...]]:
+    rows = (
+        engine.connect()
+        .execute(
+            text("SELECT relname, reloptions FROM pg_class WHERE relname = ANY(:names)"),
+            {"names": list(_CHURN_TABLES)},
+        )
+        .all()
+    )
+    return {name: tuple(sorted(options or [])) for name, options in rows}
+
+
+def test_statement_stats_revision_up_down_up(alembic_cfg: Config) -> None:
+    url = _postgres_or_skip()
+    engine = create_engine(url)
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA IF EXISTS public CASCADE;"))
+        conn.execute(text("CREATE SCHEMA public;"))
+        superuser = conn.execute(
+            text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+        ).scalar_one()
+
+    command.upgrade(alembic_cfg, _STATEMENT_STATS)
+    tuned = ("autovacuum_analyze_scale_factor=0.01", "autovacuum_vacuum_scale_factor=0.02")
+    assert _autovacuum_options(engine) == dict.fromkeys(_CHURN_TABLES, tuned)
+    with engine.connect() as conn:
+        created = conn.execute(
+            text("SELECT count(*) FROM pg_extension WHERE extname = 'pg_stat_statements'")
+        ).scalar_one()
+    # Created by a superuser (the role of docker/.env, and CI's); otherwise a notice only.
+    assert created == (1 if superuser else 0)
+
+    command.downgrade(alembic_cfg, "20261116_1200_hafas_places")
+    assert _autovacuum_options(engine) == dict.fromkeys(_CHURN_TABLES, ())
+    command.upgrade(alembic_cfg, "head")
+    assert _autovacuum_options(engine) == dict.fromkeys(_CHURN_TABLES, tuned)

@@ -107,6 +107,10 @@ services:
       - 1.1.1.1
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # Names the connections on the server; pool sizes (app/db.py, admin guide §5.10).
+      DB_APPLICATION_NAME: viator-web
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
       INBOX_DIR: /data/inbox
       GRAPH_DIR: /data/graphs
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-2048}
@@ -200,6 +204,10 @@ services:
       - 1.1.1.1
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      # Names the connections on the server; pool sizes (app/db.py, admin guide §5.10).
+      DB_APPLICATION_NAME: viator-worker
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
       INBOX_DIR: /data/inbox
       GRAPH_DIR: /data/graphs
       OTP_BUILD_HEAP: ${OTP_BUILD_HEAP:-12g}
@@ -297,6 +305,54 @@ services:
     image: postgres:16-alpine
     logging: *logging
     restart: unless-stopped
+    # PostgreSQL's own defaults suit a small machine: 128 MB of shared buffers,
+    # 4 MB per sort or hash, a planner that assumes spinning disks. The values
+    # below suit the production host and can be changed in .env (admin guide
+    # §5.10); the station module's database is served by the same server. A
+    # change of `command` restarts postgres at the next `up -d` (seconds).
+    command:
+      - postgres
+      # Memory: the page cache postgres keeps itself, what the planner may count
+      # on from the OS cache, per sort or hash, for VACUUM and index builds.
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}
+      - -c
+      - effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-16GB}
+      - -c
+      - work_mem=${POSTGRES_WORK_MEM:-32MB}
+      - -c
+      - maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-512MB}
+      # SSD/NVMe: a random read costs little more than a sequential one, so the
+      # planner uses indexes where the default (4.0) would scan whole tables.
+      - -c
+      - random_page_cost=${POSTGRES_RANDOM_PAGE_COST:-1.1}
+      # JIT compiles a query before running it: measured as most of the time of
+      # the station module's longer statements (1.5 s of 2.7 s), and no gain on
+      # VIATOR's short ones.
+      - -c
+      - jit=off
+      # What every statement costs, kept by the server (the view
+      # pg_stat_statements, admin guide §5.10), and the slow ones in its log
+      # without their parameters (an email address, a token).
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      - -c
+      - track_io_timing=on
+      - -c
+      - log_min_duration_statement=${POSTGRES_LOG_MIN_DURATION_MS:-1000}
+      - -c
+      - log_parameter_max_length=0
+      # Coverage runs write large JSON values: compress the write-ahead log, and
+      # checkpoint less often under bulk writes.
+      - -c
+      - wal_compression=on
+      - -c
+      - max_wal_size=4GB
+    # Docker's 64 MB /dev/shm is too small for parallel queries with the
+    # work_mem above ("could not resize shared memory segment").
+    shm_size: 1gb
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
