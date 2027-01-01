@@ -3459,7 +3459,11 @@ Three changes:
    results, a chip line "Operators in results: SNCF ×8 · TRENITALIA ×1
    · IDFM ×3" (counts = legs, not trips). Answers "is Trenitalia in
    my results?" without expanding every card. Hidden when no transit
-   legs are returned.
+   legs are returned. Operators go by the name their feed gives them,
+   here and at the top of each trip card: a national feed shows each
+   of its operators, and an operator two feeds give has one chip. The
+   feed ids are in the chip's tooltip; a leg whose feed names no
+   operator shows the feed id.
 
 3. **JSON inspector** — `{}` button top-right of every trip card →
    modal with formatted JSON of the raw OTP itinerary slice. Useful
