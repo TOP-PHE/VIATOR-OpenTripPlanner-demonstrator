@@ -998,21 +998,46 @@ function legsHTML(legs) {
   }).join('');
 }
 
-// v0.1.26 — collect distinct operators seen across all legs of an
-// itinerary, in order of first appearance, deduped. Surfaces at the
-// top of the trip card so the operator can answer "is Trenitalia in
-// my results?" at a glance without expanding every card.
-function operatorsForTrip(legs) {
-  const seen = new Map();  // feed_id → display name
+// The distinct operators of some legs, in order of first appearance, each with
+// its number of legs and the feeds that gave it. Told apart by name, not by
+// feed: a national feed carries hundreds of operators, and one operator can come
+// from two feeds. A leg without an operator name counts under its feed's id.
+function _operatorsOf(legs) {
+  const seen = new Map();  // name in lower case → { name, legs, feeds }
   for (const lg of legs || []) {
     if (lg.mode === 'WALK') continue;
     const feed = lg.feed_id || '?';
-    if (seen.has(feed)) continue;
-    seen.set(feed, lg.agency_name || feed);
+    const name = (lg.agency_name || '').trim() || feed;
+    const key = name.toLowerCase();
+    if (!seen.has(key)) seen.set(key, { name, legs: 0, feeds: [] });
+    const operator = seen.get(key);
+    operator.legs += 1;
+    if (!operator.feeds.includes(feed)) operator.feeds.push(feed);
   }
-  return Array.from(seen.entries()).map(([feed, name]) =>
-    `<span class="op-badge" data-feed="${escHTML(feed)}">${escHTML(name)}</span>`
-  ).join(' ');
+  return Array.from(seen.values());
+}
+
+function _operatorChip(operator, countHtml = '') {
+  const { name, feeds } = operator;
+  return `<span class="op-badge" data-feed="${escHTML(feeds[0])}" title="feed_id: ${escHTML(feeds.join(', '))}">${escHTML(name)}${countHtml}</span>`;
+}
+
+// v0.1.26 — the operators of an itinerary. Surfaces at the top of the trip card
+// so the operator can answer "is Trenitalia in my results?" at a glance without
+// expanding every card.
+function operatorsForTrip(legs) {
+  return _operatorsOf(legs).map((operator) => _operatorChip(operator)).join(' ');
+}
+
+// v0.1.26 — the same question for the whole result set: every operator, the one
+// with the most legs first.
+function _operatorSummaryHtml(trips) {
+  const operators = _operatorsOf(trips.flatMap((t) => t.best.legs || []))
+    .sort((a, b) => b.legs - a.legs);
+  if (!operators.length) return '';
+  const chips = operators.map((operator) => _operatorChip(
+    operator, ` <span style="opacity:0.7; font-weight: normal">×${operator.legs}</span>`));
+  return `<div class="op-summary">Operators in results: ${chips.join(' ')}</div>`;
 }
 
 // v0.1.36 — Phase 2 structured comparison.
@@ -1805,24 +1830,7 @@ function render(payload) {
   const exec = payload.executions.map(e =>
     `${escHTML(e.session_id)}: ${escHTML(e.num_itineraries)} trips in ${escHTML(e.response_ms)}ms (${escHTML(_execStatusText(e))})`
   ).join(' · ');
-  // v0.1.26 — overall operator summary for the result set. Answers
-  // "is Trenitalia in my results?" without expanding every card.
-  const allFeeds = new Map();
-  for (const t of payload.trips) {
-    for (const lg of t.best.legs || []) {
-      if (lg.mode === 'WALK') continue;
-      const feed = lg.feed_id || '?';
-      allFeeds.set(feed, (allFeeds.get(feed) || 0) + 1);
-    }
-  }
-  const opSummary = allFeeds.size
-    ? `<div class="op-summary">Operators in results: ${
-        Array.from(allFeeds.entries())
-          .sort((a, b) => b[1] - a[1])
-          .map(([f, n]) => `<span class="op-badge" data-feed="${escHTML(f)}">${escHTML(f)} <span style="opacity:0.7; font-weight: normal">×${n}</span></span>`)
-          .join(' ')
-      }</div>`
-    : '';
+  const opSummary = _operatorSummaryHtml(payload.trips);
   // P2 MOTIS — comparison view fork. When both OTP-engine and MOTIS-
   // engine sessions participated, render a two-column grid instead of
   // the flat card list. The grid uses the same `trip-card` class for
