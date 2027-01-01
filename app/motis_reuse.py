@@ -53,7 +53,7 @@ log = logging.getLogger(__name__)
 
 STATE_FILE = "viator-build.json"
 _META_DIR = "meta"
-_CONFIG_FILE = "config.yml"
+CONFIG_FILE = "config.yml"
 _BUILD_DIR_RE = re.compile(r"^\d{8}-\d{6}$")
 
 # The tasks that read the map only, and the folder each one writes.
@@ -183,7 +183,7 @@ def _can_resume(unfinished: Path, earlier: _State, inputs_key: str, now: float) 
     return (
         earlier.inputs_key == inputs_key
         and _TIMETABLE_TASK in _finished(unfinished)
-        and (unfinished / _CONFIG_FILE).is_file()
+        and (unfinished / CONFIG_FILE).is_file()
         and earlier.saved_at is not None
         and now - earlier.saved_at < RESUME_MAX_AGE_SECONDS
     )
@@ -319,7 +319,7 @@ def _drop_unfinished_parts(staging: Path, finished: set[str], *, keep_all: bool)
     """MOTIS's logs (a looping import wrote 2 GiB of them a minute, 2026-11-29)
     and a map task's folder left half-written. Without the timetables nothing
     but the map tasks can be used again: the rest goes too."""
-    for child in list(staging.iterdir()):
+    for child in sorted(staging.iterdir()):  # read whole before anything is deleted
         task = next((t for t, name in _MAP_TASKS.items() if name == child.name), None)
         if task is not None:
             keep = task in finished

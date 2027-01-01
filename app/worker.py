@@ -2003,7 +2003,7 @@ def run_build_motis(
         # no use for map tiles, so we strip the `tiles:` block from the
         # generated config.yml here, between `config` and `import`. See
         # Phase-0.5 spike findings (2026-06-19).
-        config_yml = staging / "config.yml"
+        config_yml = staging / motis_reuse.CONFIG_FILE
         if not config_yml.exists():
             return (
                 f"[viator] motis config produced no config.yml at {config_yml}",
@@ -2122,7 +2122,7 @@ def run_build_motis(
         # `tt.bin` is the actual proof of successful timetable indexing
         # (Phase-0.5 confirmed `nigiri/` is NOT a directory — Nigiri keeps
         # the timetable as flat files alongside config.yml).
-        if not (staging / "config.yml").exists() or not (staging / "tt.bin").exists():
+        if not (staging / motis_reuse.CONFIG_FILE).exists() or not (staging / "tt.bin").exists():
             return (
                 output + "\nERROR: post-import data dir missing config.yml or tt.bin",
                 False,
@@ -2184,7 +2184,7 @@ def _motis_reuse_earlier_build(
     """`motis_reuse.begin` for this build. Never fails it: on an error the
     import does everything again."""
     try:
-        config_text = (staging / "config.yml").read_text(encoding="utf-8")
+        config_text = (staging / motis_reuse.CONFIG_FILE).read_text(encoding="utf-8")
         return motis_reuse.begin(
             staging,
             motis_root,
