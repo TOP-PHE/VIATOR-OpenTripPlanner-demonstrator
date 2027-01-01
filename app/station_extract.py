@@ -1002,7 +1002,7 @@ def _plan(
         raise ExtractError("no_feed_key", "this provider sends no extract")
     timetable = provider_cfg.get("timetable")
     fmt = str(timetable.get("format") or "") if isinstance(timetable, Mapping) else ""
-    if fmt not in ("gtfs", "netex_nordic", "netex_epip"):
+    if fmt not in ("gtfs", "netex_nordic", "netex_epip", "netex_fr"):
         raise ExtractError("unsupported_format", "not GTFS or NeTEx")
     meta = _meta(provider_cfg, feed_key, archive_sha256, extracted_at)
     folder = cache_dir if cache_dir is not None else archive_path.parent.parent / "_extracts"

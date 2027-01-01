@@ -40,17 +40,28 @@ from .settings import settings
 # A session's config key: true = every rebuild of the session in max-memory
 # mode, the ones a refresh or an upload queues included (`wants_max_memory`).
 BUILD_MAX_MEMORY = "build_max_memory"
+# A provider's key: the id of the provider of the same session it is the backup
+# of. A MOTIS build reads a backup's file only when the other provider has no
+# usable file (app/timetable_backup.py): "NeTEx first, GTFS as backup".
+BACKUP_FOR = "backup_for"
 # A session's config key: true = a MOTIS build runs its import one task per
 # container (`app/motis_build.py`, `wants_staged_build`).
 MOTIS_STAGED_BUILD = "motis_staged_build"
 # Said in a job's log when the max-memory mode came from that setting.
 _MAX_MEMORY_SETTING = " (max-memory: the session's setting)"
 
+# The kind of a French-profile NeTEx timetable fetched for a provider of format
+# `netex_fr`. `detect` never returns it (it says NeTEx-FR-Horaires or -Arrets,
+# by the file names, which tell nothing reliable), so no manual upload can
+# declare it: only a provider's download places such a file in a build slot.
+FRENCH_NETEX_KIND = "NeTEx-FR"
+
 # Which detected kinds get staged into OTP's build inbox vs. stored elsewhere.
 STAGE_INTO_OTP_INBOX: dict[str, str] = {
     "GTFS": "gtfs",
     "NeTEx-Nordic": "netex",
     "NeTEx-EPIP": "netex",
+    FRENCH_NETEX_KIND: "netex",
     "OSM-PBF": "osm",
 }
 
@@ -59,10 +70,12 @@ STAGE_INTO_OTP_INBOX: dict[str, str] = {
 # staged_filename=)`. The entrypoint reads zips by glob from `gtfs/*.zip`
 # regardless of name, and the build-config generator derives feedId from the
 # stem.
+_NETEX_DEFAULT_FILENAME = "netex.zip"
 STAGE_INTO_OTP_INBOX_FILENAME: dict[str, str] = {
     "GTFS": "gtfs.zip",
-    "NeTEx-Nordic": "netex.zip",
-    "NeTEx-EPIP": "netex.zip",
+    "NeTEx-Nordic": _NETEX_DEFAULT_FILENAME,
+    "NeTEx-EPIP": _NETEX_DEFAULT_FILENAME,
+    FRENCH_NETEX_KIND: _NETEX_DEFAULT_FILENAME,
     "OSM-PBF": "osm.pbf",
 }
 
@@ -80,6 +93,11 @@ _COUNTRY_ISO_RE = re.compile(r"^[A-Z]{2}$")
 # still use the manual upload path with `declared_standard=NeTEx-FR-…`,
 # which dispatches to `inbox/<sid>/archive/` and never touches OTP.
 _OTP_TIMETABLE_FORMATS: frozenset[str] = frozenset({"gtfs", "netex_nordic", "netex_epip"})
+# Formats only MOTIS is given: the French NeTEx profile, which its loader has a
+# code path for. A session of another engine refuses them at save
+# (`motis_only_problem`), since OTP's entrypoint reads every zip of netex/.
+MOTIS_ONLY_FORMATS: frozenset[str] = frozenset({"netex_fr"})
+TIMETABLE_FORMATS: frozenset[str] = _OTP_TIMETABLE_FORMATS | MOTIS_ONLY_FORMATS
 
 # Where a provider's timetable content comes from (v0.1.37).
 #   "url"    — download from timetable.url (the original behaviour)
@@ -107,6 +125,7 @@ TIMETABLE_FORMAT_DETAILS: dict[str, dict[str, str]] = {
     "gtfs": {"subdir": "gtfs", "otp_type": "gtfs", "kind": "GTFS"},
     "netex_nordic": {"subdir": "netex", "otp_type": "netex", "kind": "NeTEx-Nordic"},
     "netex_epip": {"subdir": "netex", "otp_type": "netex", "kind": "NeTEx-EPIP"},
+    "netex_fr": {"subdir": "netex", "otp_type": "netex", "kind": FRENCH_NETEX_KIND},
 }
 
 # Stored but does NOT trigger an OTP rebuild (Phase 6 — see strategy doc).
@@ -190,10 +209,8 @@ def staged_filename_for_format(feed_id: str, fmt: str) -> str:
     keeps the entrypoint's build-config generator able to assign the right
     OTP `transitFeeds.type` value when scanning each subdir.
     """
-    if fmt not in _OTP_TIMETABLE_FORMATS:
-        raise ValueError(
-            f"Unknown timetable format {fmt!r}. Valid: {sorted(_OTP_TIMETABLE_FORMATS)}"
-        )
+    if fmt not in TIMETABLE_FORMATS:
+        raise ValueError(f"Unknown timetable format {fmt!r}. Valid: {sorted(TIMETABLE_FORMATS)}")
     return f"{feed_id.lower()}.zip"
 
 
@@ -284,6 +301,7 @@ def normalize_providers(raw_config: dict[str, Any]) -> list[dict[str, Any]]:
                 raise ValueError(f"provider id {cleaned['id']!r} appears twice")
             seen_ids.add(cleaned["id"])
             out_providers.append(cleaned)
+        _drop_loose_backup_links(out_providers)
         return out_providers
 
     # Path B/C — legacy lift. Reuse normalize_gtfs_sources for the GTFS
@@ -410,6 +428,53 @@ def _default_mode(raw: object, index: int) -> bool:
     )
 
 
+def _backup_for(raw: object, feed_id: str, index: int) -> str | None:
+    """The id of the provider this one is the backup of (`BACKUP_FOR`), None
+    when it names none."""
+    if raw is None or raw == "":
+        return None
+    target = str(raw).strip()
+    if not _FEED_ID_RE.fullmatch(target) or target == feed_id:
+        raise ValueError(
+            f"providers[{index}].{BACKUP_FOR}={raw!r} must be the id of another provider "
+            "of the session"
+        )
+    return target
+
+
+def _drop_loose_backup_links(providers: list[dict[str, Any]]) -> None:
+    """A backup whose other provider is gone, or is itself a backup, is a
+    provider like any other again: removing the NeTEx card gives the GTFS
+    one its place back, with nothing else to edit."""
+    ids = {p["id"] for p in providers}
+    backups = {p["id"] for p in providers if p.get(BACKUP_FOR)}
+    for p in providers:
+        target = p.get(BACKUP_FOR)
+        if target and (target not in ids or target in backups):
+            del p[BACKUP_FOR]
+
+
+def motis_only_problem(providers: list[dict[str, Any]], engine: str | None) -> str | None:
+    """Why this provider list cannot be saved on a session of `engine`, None
+    when it can: a format only MOTIS is given, or a backup only a MOTIS build
+    holds back, on a session of another engine."""
+    if engine == "motis":
+        return None
+    for p in providers:
+        if p.get(BACKUP_FOR):
+            return (
+                f"provider {p['id']!r} is the backup of {p[BACKUP_FOR]!r}: only a MOTIS build "
+                "reads one file of the two; this session's engine would read both"
+            )
+        fmt = (p.get("timetable") or {}).get("format")
+        if fmt in MOTIS_ONLY_FORMATS:
+            return (
+                f"provider {p['id']!r}: the format {fmt} (NeTEx, French profile) is given to "
+                "MOTIS only; this session's engine does not read it"
+            )
+    return None
+
+
 def _validate_provider(raw: object, index: int) -> dict[str, Any]:
     """Validate one provider entry, returning the cleaned dict.
 
@@ -449,11 +514,10 @@ def _validate_provider(raw: object, index: int) -> dict[str, Any]:
     if not isinstance(tt, dict):
         raise ValueError(f"providers[{index}].timetable must be an object with format + url")
     fmt = (tt.get("format") or "").strip().lower()
-    if fmt not in _OTP_TIMETABLE_FORMATS:
+    if fmt not in TIMETABLE_FORMATS:
         raise ValueError(
             f"providers[{index}].timetable.format={fmt!r} must be one of "
-            f"{sorted(_OTP_TIMETABLE_FORMATS)} "
-            "(NeTEx-FR is intentionally excluded — OTP doesn't read it)"
+            f"{sorted(TIMETABLE_FORMATS)} (netex_fr, the French profile, for a MOTIS session only)"
         )
     url = (tt.get("url") or "").strip()
     if url and not url.startswith(("http://", "https://")):
@@ -531,11 +595,14 @@ def _validate_provider(raw: object, index: int) -> dict[str, Any]:
             ) from exc
         return s
 
+    backup_for = _backup_for(raw.get(BACKUP_FOR), feed_id, index)
     return {
         "id": feed_id,
         "label": label,
         "country_iso": country_iso,
         "timetable": timetable,
+        # Only when set, so a provider without one keeps the shape it had.
+        **({BACKUP_FOR: backup_for} if backup_for else {}),
         "timetable_credential_id": _opt_cred_id("timetable_credential_id"),
         "gtfs_rt": gtfs_rt,
         # One credential applies to all three GTFS-RT URLs (alerts,

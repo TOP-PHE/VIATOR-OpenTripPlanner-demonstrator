@@ -135,6 +135,12 @@
                 <span class="hint">(they repeat the city feeds)</span></label>
               <label><input type="checkbox" data-role="gen-expired"> Include feeds whose service has ended</label>
             </div>
+            <div class="gen-row" data-role="gen-netex-row" hidden>
+              <label><input type="checkbox" data-role="gen-netex"> NeTEx first, GTFS as backup
+                <span class="hint">(where a timetable is published in both formats, MOTIS reads the NeTEx file,
+                  and the GTFS one only when it cannot read the NeTEx one)</span></label>
+            </div>
+            <div class="gen-row" data-role="gen-accounts" hidden></div>
             <div class="nap-sources-actions">
               <button type="button" class="secondary" data-action="gen-preview" data-sid="{{ s.id }}">Show the list</button>
               <span class="hint" data-role="gen-summary"></span>
@@ -705,12 +711,14 @@
   /* Automated NAP sources */
   .gen-row { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: center; margin: 0.35rem 0; }
   .gen-row label { display: inline-flex; gap: 0.3rem; align-items: center; font-weight: normal; }
-  .gen-table-wrap { max-height: 26rem; overflow: auto; margin-top: 0.5rem; border: 1px solid var(--rail-steel, #ccd); }
+  /* contain: the list scrolls inside its own box and never widens the session's row (and the page). */
+  .gen-table-wrap { max-height: 26rem; overflow: auto; contain: inline-size; margin-top: 0.5rem; border: 1px solid var(--rail-steel, #ccd); }
   .gen-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   .gen-table th, .gen-table td { padding: 0.2rem 0.45rem; text-align: left; border-bottom: 1px solid #e4e7ec; }
   .gen-table th { position: sticky; top: 0; background: #f4f6f9; }
   .gen-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
   .gen-flag { color: #a15c00; }
+  .prov-backup-note { font-weight: 400; font-size: 0.8rem; margin-left: 0.5rem; color: #5b6472; }
   .nap-sources-actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; }
   .nap-country { display: flex; gap: 0.5rem; align-items: flex-start; margin: 0.35rem 0; }
   .nap-country > input { margin-top: 0.25rem; }
@@ -1021,6 +1029,7 @@ const TIMETABLE_FORMAT_LABELS = {
   gtfs: 'GTFS',
   netex_nordic: 'NeTEx (Nordic)',
   netex_epip: 'NeTEx (EPIP)',
+  netex_fr: 'NeTEx (French profile)',
 };
 
 function escAttr(s) { return (s || '').toString().replace(/"/g, '&quot;'); }
@@ -1042,7 +1051,7 @@ function escHTML(s) {
 // v0.1.37 — map a provider's timetable format to the upload endpoint's
 // declared-standard kind, so the per-provider upload button labels the file
 // correctly (it must match the provider's declared format server-side).
-const TIMETABLE_DECLARED_KIND = {gtfs: 'GTFS', netex_nordic: 'NeTEx-Nordic', netex_epip: 'NeTEx-EPIP'};
+const TIMETABLE_DECLARED_KIND = {gtfs: 'GTFS', netex_nordic: 'NeTEx-Nordic', netex_epip: 'NeTEx-EPIP', netex_fr: 'NeTEx-FR'};
 
 // Timetable content-source rows (URL / Upload / Cross-border-filter). Extracted
 // from providerCardHTML so each function's cognitive complexity stays under the
@@ -1290,6 +1299,14 @@ function collectCredentialIds(card, ttSource, provider) {
 }
 // ── end timetable credential picker ──
 
+// A provider that is the backup of another one: a MOTIS build reads its file
+// only when it cannot read the other's. The card does not edit the link; it
+// rides along so a save keeps it.
+function backupNoteHTML(backupFor) {
+  if (!backupFor) return '';
+  return `<span class="prov-backup-note" title="MOTIS reads this file only when it cannot read that provider's.">backup of <code>${escHTML(backupFor)}</code></span>`;
+}
+
 function providerCardHTML(p, opts) {
   // One <details> per provider. v0.1.12: cards are collapsed by default
   // (operators were drowning in a sea of open forms when a session had
@@ -1320,9 +1337,10 @@ function providerCardHTML(p, opts) {
     ? `<span class="prov-status-pill" data-feed-id="${escAttr(p.id)}" data-state="loading">…</span>`
     : '';
   return `
-    <details class="provider-card"${openAttr} data-kept-creds="${escAttr(keptCredentialsJSON(p))}">
+    <details class="provider-card"${openAttr} data-kept-creds="${escAttr(keptCredentialsJSON(p))}" data-backup-for="${escAttr(p.backup_for || '')}">
       <summary>
         <span class="prov-summary-label">${providerTitleHTML(p.label, p.id, p.country_iso)}</span>
+        ${backupNoteHTML(p.backup_for)}
         ${statusPill}
         <span class="prov-summary-actions">
           <button type="button" class="secondary prov-refresh-btn" data-action="refresh-provider"
@@ -1363,6 +1381,7 @@ function providerCardHTML(p, opts) {
                 <option value="gtfs"         ${tt.format === 'gtfs' ? 'selected' : ''}>GTFS</option>
                 <option value="netex_nordic" ${tt.format === 'netex_nordic' ? 'selected' : ''}>NeTEx (Nordic profile)</option>
                 <option value="netex_epip"   ${tt.format === 'netex_epip' ? 'selected' : ''}>NeTEx (EPIP profile)</option>
+                <option value="netex_fr"     ${tt.format === 'netex_fr' ? 'selected' : ''}>NeTEx (French profile, MOTIS only)</option>
               </select>
             </div>
             <div>
@@ -1379,9 +1398,9 @@ function providerCardHTML(p, opts) {
           ${timetableCredentialRowHTML(p.timetable_credential_id, ttSource)}
           ${timetableDefaultRailHTML(tt, ttSource)}
           <p class="hint" style="margin: 0.25rem 0 0">
-            NeTEx-FR is intentionally absent — OTP can't read it. For NeTEx-FR archive-only
-            (compliance), use the <em>Upload a file</em> form below with declared standard
-            <code>NeTEx-FR-Horaires</code>.
+            OTP can't read the French NeTEx profile: its format is for a MOTIS session only, and
+            by URL or from the NAP only. For NeTEx-FR archive-only (compliance), use the
+            <em>Upload a file</em> form below with declared standard <code>NeTEx-FR-Horaires</code>.
           </p>
         </fieldset>
         <fieldset class="prov-section">
@@ -1586,6 +1605,7 @@ function readProviderCard(card) {
   };
   if (!collectProviderUrlFields(card, id, provider)) return null;
   collectCredentialIds(card, ttSource, provider);
+  if (card.dataset.backupFor) provider.backup_for = card.dataset.backupFor;
   return provider;
 }
 
@@ -2542,20 +2562,45 @@ async function loadGenerateOptions(sid) {
     const words = new Map(MODE_GROUPS);
     section.querySelector('[data-role="gen-modes"]').innerHTML =
       options.groups.map(g => genTickHTML('gen-mode', g, words.get(g) || g, true)).join(' ');
+    section.querySelector('[data-role="gen-netex-row"]').hidden = !options.netex_first;
+    await genShowAccounts(section, options.accounts || {});
     section.dataset.loaded = '1';
   } catch (err) {
     console.warn('loading the generate options failed', err);
   }
 }
 
+// One credential picker per country whose portal asks for an account. The
+// credential chosen goes on every feed of that portal in the list.
+async function genShowAccounts(section, accounts) {
+  const row = section.querySelector('[data-role="gen-accounts"]');
+  const countries = Object.keys(accounts);
+  row.hidden = !countries.length;
+  if (!countries.length) return;
+  const creds = await loadCredentialList();
+  const options = ['<option value="">— none —</option>']
+    .concat(creds.map(c => `<option value="${escAttr(c.id)}">${escHTML(credentialOptionLabel(c))}</option>`)).join('');
+  row.innerHTML = '<strong>Accounts</strong> ' + countries.map(c =>
+    `<label title="${escAttr(accounts[c])}">${escHTML(c)} <select class="gen-cred" data-country="${escAttr(c)}">${options}</select></label>`
+  ).join(' ') + ' <span class="hint">(a saved credential for the portals that ask for an account; manage at <a href="/credentials">/credentials</a>)</span>';
+}
+
 function genRequest(sid) {
   const section = genSection(sid);
   const ticked = cls => [...section.querySelectorAll(`.${cls}:checked`)].map(el => el.value);
+  const countries = ticked('gen-country');
+  const credentials = {};
+  section.querySelectorAll('select.gen-cred').forEach(sel => {
+    if (sel.value && countries.includes(sel.dataset.country)) credentials[sel.dataset.country] = sel.value;
+  });
   return {
-    countries: ticked('gen-country'),
+    countries,
     modes: ticked('gen-mode'),
     include_aggregates: section.querySelector('[data-role="gen-aggregates"]').checked,
     include_expired: section.querySelector('[data-role="gen-expired"]').checked,
+    prefer_netex: !section.querySelector('[data-role="gen-netex-row"]').hidden
+      && section.querySelector('[data-role="gen-netex"]').checked,
+    credentials,
   };
 }
 
@@ -2565,18 +2610,38 @@ function genNumber(n) {
 
 const GEN_REVIEW_NOTE = '<span class="gen-flag" title="Its dataset holds several GTFS files: they may be separate networks or the same network twice.">⚠ several files in its dataset</span>';
 
+// What a kept feed's row says beside it: to review, a backup, an account.
+function genKeptNoteHTML(f) {
+  const notes = [];
+  if (f.shares_dataset) notes.push(GEN_REVIEW_NOTE);
+  if (f.backup_for) notes.push(`backup of <code>${escHTML(f.backup_for)}</code>`);
+  if (f.account && !f.has_credential) {
+    notes.push(`<span class="gen-flag" title="${escHTML(f.account)}">⚠ needs an account: choose it above, or on the provider afterwards</span>`);
+  }
+  return notes.join(' · ');
+}
+
+function genSkippedNoteHTML(f) {
+  const why = escHTML(f.reason_text || f.reason || '');
+  if (f.reason === 'already_in_session' && f.backup_for) {
+    return `${why}; it becomes the backup of <code>${escHTML(f.backup_for)}</code> when that one is added`;
+  }
+  return why;
+}
+
 function genFeedRowHTML(f) {
   let tick = '';
-  let note = escHTML(f.reason_text || f.reason || '');
+  let note = genSkippedNoteHTML(f);
   if (f.status === 'kept') {
     const review = f.shares_dataset ? 'data-review="1"' : '';
     tick = `<input type="checkbox" class="gen-pick" value="${escAttr(f.provider_id)}" ${review} checked>`;
-    note = f.shares_dataset ? GEN_REVIEW_NOTE : '';
+    note = genKeptNoteHTML(f);
   }
   return `<tr>
     <td>${tick}</td>
     <td>${escHTML(f.country)}</td>
     <td>${escHTML(f.label)}</td>
+    <td>${escHTML(f.format || 'GTFS')}</td>
     <td>${escHTML((f.groups || []).join(', ') || '?')}</td>
     <td>${escHTML(f.licence || 'not stated')}</td>
     <td>${escHTML(f.last_day || '')}</td>
@@ -2587,16 +2652,20 @@ function genFeedRowHTML(f) {
 
 function genTableHTML(feeds, lastHeader) {
   return `<div class="gen-table-wrap"><table class="gen-table">
-    <thead><tr><th></th><th>Country</th><th>Feed</th><th>Modes</th><th>Licence</th>
+    <thead><tr><th></th><th>Country</th><th>Feed</th><th>Format</th><th>Modes</th><th>Licence</th>
       <th>Service until</th><th>Trips</th><th>${lastHeader}</th></tr></thead>
     <tbody>${feeds.map(genFeedRowHTML).join('')}</tbody></table></div>`;
 }
 
 function genSummaryText(totals) {
   const reasons = Object.entries(totals.skipped_by_reason || {}).map(([k, v]) => `${v} ${k.replaceAll('_', ' ')}`).join(', ');
-  return `${genNumber(totals.feeds_kept)} feeds can be added (${genNumber(totals.trips_kept)} trips)` +
+  const formats = Object.entries(totals.kept_by_format || {}).map(([k, v]) => `${genNumber(v)} ${k}`).join(', ');
+  return `${genNumber(totals.feeds_kept)} feeds can be added (${genNumber(totals.trips_kept)} trips${formats ? '; ' + formats : ''})` +
+    (totals.backups_kept ? `, ${genNumber(totals.backups_kept)} of them as a backup` : '') +
+    (totals.made_backup_in_session ? `; ${genNumber(totals.made_backup_in_session)} providers of this session become backups` : '') +
     (totals.feeds_skipped ? `; ${genNumber(totals.feeds_skipped)} left out: ${reasons}` : '') +
-    (totals.kept_sharing_a_dataset ? `; ${genNumber(totals.kept_sharing_a_dataset)} to review (⚠)` : '');
+    (totals.kept_sharing_a_dataset ? `; ${genNumber(totals.kept_sharing_a_dataset)} to review (⚠)` : '') +
+    (totals.kept_needing_an_account ? `; ${genNumber(totals.kept_needing_an_account)} need an account` : '');
 }
 
 function renderGeneratedList(sid, body) {
@@ -2653,7 +2722,10 @@ async function addGeneratedFeeds(sid, btn) {
   const request = _genLists.get(sid);
   const ids = [...section.querySelectorAll('.gen-pick:checked')].map(el => el.value);
   if (!request || !ids.length) { showToast('error', 'Tick at least one feed.'); return; }
-  if (!confirm(`Add ${ids.length} provider(s) to this session?\n\nOnly the configuration changes. Nothing is downloaded until you click Refresh providers.`)) return;
+  const backups = request.prefer_netex
+    ? '\n\nNeTEx first: a GTFS provider this session already has becomes the backup of the NeTEx one added beside it. Nothing is removed.'
+    : '';
+  if (!confirm(`Add ${ids.length} provider(s) to this session?\n\nOnly the configuration changes. Nothing is downloaded until you click Refresh providers.${backups}`)) return;
   btn.disabled = true;
   try {
     const body = await genCall(sid, {...request, preview: false, provider_ids: ids});
@@ -2664,8 +2736,11 @@ async function addGeneratedFeeds(sid, btn) {
     }
     renderGeneratedList(sid, body);
     const warnings = (body.warnings || []).join(' ');
+    const madeBackup = (body.made_backup || []).length;
+    const backupNote = madeBackup ? ` ${madeBackup} provider(s) of this session are now backups.` : '';
+    const warningNote = warnings ? ' ' + warnings : '';
     showToast(body.added.length ? 'success' : 'error',
-      `Added ${body.added.length} provider(s).${warnings ? ' ' + warnings : ''} Next: Refresh providers.`);
+      `Added ${body.added.length} provider(s).${backupNote}${warningNote} Next: Refresh providers.`);
   } catch (err) {
     showToast('error', String(err));
   } finally {

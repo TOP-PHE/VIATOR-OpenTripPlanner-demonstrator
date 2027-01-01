@@ -159,11 +159,12 @@ def test_summary_sentence() -> None:
 
 # A fake panel: the tick boxes the functions read, and the places they write.
 _PAGE = """
-function box(cls, value, checked, review) {
-  return {cls, value, checked, dataset: review ? {review: '1'} : {}};
+function box(cls, value, checked, review, country) {
+  return {cls, value, checked, dataset: {...(review ? {review: '1'} : {}), ...(country ? {country} : {})}};
 }
 const boxes = %(boxes)s.map(b => box(...b));
-const flags = {'gen-aggregates': {checked: %(aggregates)s}, 'gen-expired': {checked: false}};
+const flags = {'gen-aggregates': {checked: %(aggregates)s}, 'gen-expired': {checked: false},
+  'gen-netex-row': {hidden: %(netex_hidden)s}, 'gen-netex': {checked: %(netex)s}};
 const places = {'gen-summary': {textContent: ''}, 'gen-result': {innerHTML: ''}};
 const section = {
   dataset: {},
@@ -182,8 +183,21 @@ document.querySelector = () => section;
 """
 
 
-def _page(boxes: list[list[Any]], aggregates: bool = False) -> str:
-    return _PAGE % {"boxes": json.dumps(boxes), "aggregates": json.dumps(aggregates)}
+def _page(
+    boxes: list[list[Any]],
+    aggregates: bool = False,
+    *,
+    netex: bool = False,
+    netex_hidden: bool = False,
+) -> str:
+    """`netex`: the "NeTEx first" box; `netex_hidden`: its row, hidden on a
+    session whose engine is not MOTIS."""
+    return _PAGE % {
+        "boxes": json.dumps(boxes),
+        "aggregates": json.dumps(aggregates),
+        "netex": json.dumps(netex),
+        "netex_hidden": json.dumps(netex_hidden),
+    }
 
 
 def test_request_is_what_the_operator_ticked() -> None:
@@ -202,7 +216,78 @@ def test_request_is_what_the_operator_ticked() -> None:
         "modes": ["rail", "urban"],
         "include_aggregates": True,
         "include_expired": False,
+        "prefer_netex": False,
+        "credentials": {},
     }
+
+
+def test_request_with_netex_first_and_the_accounts_of_the_ticked_countries() -> None:
+    boxes = [
+        ["gen-country", "SE", True, False],
+        ["gen-country", "AT", False, False],
+        ["gen-mode", "rail", True, False],
+        # The account pickers: a value chosen for Sweden and for Austria, none for Norway.
+        ["gen-cred", "cred-se", False, False, "SE"],
+        ["gen-cred", "cred-at", False, False, "AT"],
+        ["gen-cred", "", False, False, "NO"],
+    ]
+    script = "process.stdout.write(JSON.stringify(genRequest('s1')));"
+    request = _node(_page(boxes, netex=True) + script)
+    assert request["prefer_netex"] is True
+    # Austria is not ticked: its account is not sent.
+    assert request["credentials"] == {"SE": "cred-se"}
+    # On a session that is not MOTIS the row is hidden, and the box counts for nothing.
+    hidden = _node(_page(boxes, netex=True, netex_hidden=True) + script)
+    assert hidden["prefer_netex"] is False
+
+
+def test_a_row_says_its_format_what_it_backs_up_and_the_account_it_needs() -> None:
+    def _row(**over: Any) -> str:
+        feed = json.dumps(_feed(**over))
+        return _node(f"process.stdout.write(JSON.stringify(genFeedRowHTML({feed})));")
+
+    assert "<td>GTFS</td>" in _row()  # an answer without the field: GTFS, as before
+    assert "<td>NeTEx</td>" in _row(format="NeTEx")
+    backup = _row(backup_for="TDG<2>")
+    assert "backup of <code>TDG&lt;2&gt;</code>" in backup
+    needs = _row(account="Trafiklab <key>", has_credential=False)
+    assert "needs an account" in needs
+    assert "<key>" not in needs
+    assert "needs an account" not in _row(account="Trafiklab", has_credential=True)
+    kept_in_session = _row(
+        status="skipped",
+        reason="already_in_session",
+        reason_text="the session already has a provider for this feed",
+        provider_id=None,
+        backup_for="TDG2",
+    )
+    assert "it becomes the backup of <code>TDG2</code> when that one is added" in kept_in_session
+
+
+def test_summary_sentence_with_netex_first() -> None:
+    totals = {
+        "feeds_kept": 115,
+        "feeds_skipped": 587,
+        "trips_kept": 1000,
+        "kept_by_format": {"NeTEx": 115},
+        "backups_kept": 0,
+        "made_backup_in_session": 109,
+        "kept_needing_an_account": 2,
+        "skipped_by_reason": {"already_in_session": 431, "expired": 156},
+    }
+    text = _node(f"process.stdout.write(JSON.stringify(genSummaryText({json.dumps(totals)})));")
+    assert text == (
+        "115 feeds can be added (1,000 trips; 115 NeTEx); 109 providers of this session become "
+        "backups; 587 left out: 431 already in session, 156 expired; 2 need an account"
+    )
+    pair = {
+        "feeds_kept": 2,
+        "trips_kept": 10,
+        "kept_by_format": {"GTFS": 1, "NeTEx": 1},
+        "backups_kept": 1,
+    }
+    text = _node(f"process.stdout.write(JSON.stringify(genSummaryText({json.dumps(pair)})));")
+    assert text == "2 feeds can be added (10 trips; 1 GTFS, 1 NeTEx), 1 of them as a backup"
 
 
 def test_show_the_list_asks_for_a_preview_and_draws_it() -> None:
@@ -235,6 +320,8 @@ def test_show_the_list_asks_for_a_preview_and_draws_it() -> None:
                 "modes": ["rail"],
                 "include_aggregates": False,
                 "include_expired": False,
+                "prefer_netex": False,
+                "credentials": {},
                 "preview": True,
             },
         }
@@ -300,6 +387,8 @@ def test_adding_sends_only_the_ticked_feeds_with_the_request_of_the_list_shown()
         "modes": ["rail"],
         "include_aggregates": False,
         "include_expired": False,
+        "prefer_netex": False,
+        "credentials": {},
         "preview": False,
         "provider_ids": ["TDG1"],
     }

@@ -28,6 +28,14 @@ longer runs; a trip only one feed carries is untouched. Stops the two feeds
 place too far apart for MOTIS to link are not compared: such a trip stays
 double.
 
+**The time to change at a NeTEx stop.** MOTIS reads no time to change in a
+NeTEx feed (nigiri 0a08a1c): each NeTEx stop takes `timetable.default_transfer_time`,
+two minutes unless the file says otherwise, one value for the whole timetable.
+A build whose inbox holds a NeTEx file writes four there (`change_minutes`,
+`set_change_minutes`), the owner's rule for a stop without a published time.
+The GTFS copy then writes the two minutes of the GTFS stops that must keep
+them (`gtfs_change_times.plan`). Not a session setting: it follows the files.
+
 The file is edited as text, line by line, like the two edits before it:
 MOTIS's YAML is plain (no anchors, no flow style) and the worker has no YAML
 library. Pure functions; `apply` is the only one that touches a file.
@@ -40,8 +48,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import gtfs_change_times
+
 # The session config key.
+_UTF8 = "utf-8"
 MOTIS_IMPORT = "motis_import"
+# MOTIS's key for the time to change at a stop whose feed gives it none.
+CHANGE_KEY = "default_transfer_time"
 
 _TIMETABLE = "timetable"
 
@@ -95,8 +108,41 @@ def settings_of(config: object) -> dict[str, bool]:
         return {}
 
 
-def _yaml(value: bool) -> str:
-    return "true" if value else "false"
+def _yaml(value: bool | int) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def change_minutes(inbox_root: Path) -> int:
+    """What MOTIS counts at a stop whose feed gives it no time, in a build of
+    this inbox: four minutes when it holds a NeTEx file, else MOTIS's own two."""
+    try:
+        has_netex = any((inbox_root / "netex").glob("*.zip"))
+    except OSError:
+        has_netex = False
+    if has_netex:
+        return gtfs_change_times.UNPUBLISHED_MINUTES
+    return gtfs_change_times.ENGINE_DEFAULT_MINUTES
+
+
+def set_change_minutes(config_yml: Path, minutes: int) -> list[str]:
+    """Write `timetable.default_transfer_time` into the build's `config.yml`
+    when it is not MOTIS's own two minutes; the notes for the job log."""
+    if minutes == gtfs_change_times.ENGINE_DEFAULT_MINUTES:
+        return []
+    doc = _Document(config_yml.read_text(encoding=_UTF8))
+    if doc.timetable_at is None:
+        return [f"motis: {CHANGE_KEY} not written (the configuration has no timetable)"]
+    doc.set_in_timetable(CHANGE_KEY, minutes)
+    # `config_yml` is the build's own staging file, as in `apply`.
+    # pythonsecurity:S2083 suppressed.
+    config_yml.write_text(doc.text(), encoding=_UTF8)  # NOSONAR
+    return [
+        f"motis: {minutes} min to change at a stop whose feed gives no time "
+        f"(timetable.{CHANGE_KEY}): MOTIS reads none in a NeTEx feed. The GTFS stops "
+        f"that keep {gtfs_change_times.ENGINE_DEFAULT_MINUTES} min have them in writing"
+    ]
 
 
 class _Document:
@@ -142,7 +188,7 @@ class _Document:
             self.lines.append(line)
         self._read()
 
-    def set_in_timetable(self, key: str, value: bool) -> None:
+    def set_in_timetable(self, key: str, value: bool | int) -> None:
         line = f"  {key}: {_yaml(value)}"
         if key in self.timetable:
             self.lines[self.timetable[key]] = line
@@ -199,9 +245,9 @@ def apply(config_yml: Path, settings: dict[str, bool]) -> list[str]:
     for the job log. With no setting the file is not touched."""
     if not settings:
         return []
-    text, notes = rewrite(config_yml.read_text(encoding="utf-8"), settings)
+    text, notes = rewrite(config_yml.read_text(encoding=_UTF8), settings)
     # `config_yml` is the build's own staging file (see
     # `worker._strip_tiles_block`): a validated session id and a timestamp.
     # pythonsecurity:S2083 suppressed.
-    config_yml.write_text(text, encoding="utf-8")  # NOSONAR
+    config_yml.write_text(text, encoding=_UTF8)  # NOSONAR
     return notes

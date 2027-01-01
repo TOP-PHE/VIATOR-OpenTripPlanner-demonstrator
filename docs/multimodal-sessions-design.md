@@ -4,9 +4,9 @@ How VIATOR goes from a rail planner to a planner that carries **all public trans
 (metro, tram, city and regional bus, boat, cable car) on a server whose memory is limited,
 accepting that builds and some answers take longer.
 
-**Status**: Proposal. Step 1 (one mode vocabulary, `app/modes.py`) is coded. Step 2 is started: a
-cross-border derived provider chooses its mode groups (§4, step 2, "Done"). Steps 3 to 6 are not
-started.
+**Status**: the six steps are coded. France + Switzerland + Germany run in one MOTIS session (§5).
+Since 2027-01-01 a provider's NeTEx file can be read first, its GTFS file as the backup (§5): coded,
+not built yet.
 **First target**: a new MOTIS session holding France + Switzerland, all modes.
 **Audience**: platform admins, implementers.
 
@@ -562,9 +562,11 @@ red. Three trips of one morning do not prove it elsewhere.
 
 - It takes effect at the next build of a session, for its GTFS feeds. Nearly every GTFS feed is now
   copied: `graphs/motis/<sid>/_gtfs/` takes about as much disk as the feeds themselves.
-- NeTEx feeds get nothing: MOTIS reads no change time from them. `MOTIS_EXTRA_CHANGE_MINUTES`
-  (`additionalTransferTime`, 0 by default) adds minutes to every change of a search, published ones
-  included, for the Journey page, its replay and the federated planner, not for coverage runs.
+- NeTEx feeds get nothing from this copy: MOTIS reads no change time from them. Since 2027-01-01 a
+  build with a NeTEx file gives their stops 4 minutes through MOTIS's own default ("NeTEx first",
+  below). `MOTIS_EXTRA_CHANGE_MINUTES` (`additionalTransferTime`, 0 by default) adds minutes to
+  every change of a search, published ones included, for the Journey page, its replay and the
+  federated planner, not for coverage runs.
 - A walk longer than 4 minutes between two stops gets no time to spare (Montparnasse to Pasteur,
   12 minutes for 584 m). The Journey page shows it in red.
 - Street walks stay off: they replace the feed's change time by a shorter one, and VIATOR may
@@ -611,6 +613,91 @@ Gare du Nord stay within reach (engine's walk rules replayed, not a build).
 To use it on a session made before: put the file's address in the SNCF provider's MCT URL, refresh
 that provider, rebuild. The page follows from the refresh, the engine from the build.
 
+### NeTEx first, GTFS as backup (code of 2027-01-01, no build yet)
+
+The owner's choice of 2027-01-01: where a provider publishes its timetable in both formats, the
+NeTEx file is read first and the GTFS file is the backup. **None of it has run on a real MOTIS or
+on a real NeTEx file yet**: the tests use a simulated MOTIS, and the first build of
+`fr-ch-all-motis` with it is the trial.
+
+**Two providers and a link.** The NeTEx file is a provider of its own, added beside the GTFS one,
+which gets `backup_for: <id of the NeTEx provider>`. Both are refreshed and nothing is removed, so
+going back is removing the NeTEx provider. A backup whose other provider is gone, or is itself a
+backup, loses its link when the configuration is saved. Only a MOTIS build reads one file of the
+two: a link, and the French format below, are refused on a session of another engine.
+
+**The French profile.** The French NAP's NeTEx files follow the French profile, which VIATOR did
+not accept as a timetable. The format `netex_fr` ("NeTEx (French profile, MOTIS only)") accepts
+it, by download only.
+
+**The list.** "NeTEx first, GTFS as backup", in the panel "Generate providers from the NAPs" of a
+MOTIS session, lists a timetable published in both formats twice: its NeTEx file as the provider,
+its GTFS file as the backup. A GTFS provider the session already has becomes the backup of the
+NeTEx one added beside it. A dataset with several files of one format cannot be paired: its NeTEx
+files are left out ("several files"). The list covers ten countries (AT, BE, CH, DE, DK, FR, LU,
+NL, NO, SE); for a portal that asks for an account (Austria, Sweden) a saved credential is chosen
+per country.
+
+Measured with the generator on the French catalogue of 2026-12-24, nothing downloaded:
+
+| | |
+|---|---|
+| France, Switzerland, Germany, on a session that holds their 431 GTFS providers | 115 NeTEx feeds to add (113 French, the Swiss and the German national files); 109 GTFS providers become backups |
+| Left out there | 116 expired, 15 with several files, 14 aggregates, 9 NeTEx files without a timetable, 2 unavailable |
+| AT, BE, LU, NO, NL, DK, SE | 29 feeds: 16 NeTEx, 13 GTFS of which 11 backups; 20 need an account |
+
+**The build** gives MOTIS one file of each pair:
+
+| Case | File MOTIS reads | Known from |
+|---|---|---|
+| The NeTEx provider has no file yet | The backup | The inbox |
+| The structure check of the download found no course MOTIS reads: no `ServiceJourney`, or courses that follow plain `JourneyPattern`s | The backup | The fetch state; MOTIS is not run |
+| MOTIS refused the NeTEx file, tried alone or in an earlier import | The backup | The verdicts kept (below) |
+| MOTIS refuses it during the import | The backup, and the import runs again | MOTIS's message |
+| Otherwise | The NeTEx file | |
+
+A NeTEx file MOTIS refuses and that has no backup is left out of the build, with a line in the log.
+
+**The trial.** After `motis config` and before the import, each NeTEx file the build reads, of
+32 MiB at most and not judged yet, is imported alone, without the map. MOTIS's answer is kept for
+that version of the file in `graphs/motis/<sid>/_trial/verdicts.json`: an accepted file is not
+tried again until it changes; a refusal is believed for 7 days, then tried again, since a later
+VIATOR may repair the file. Only a message from MOTIS or a crash is a refusal: a trial that is
+stopped, or that fails without a message, says nothing of the file. The trials of one build stop
+after 30 minutes and the files left are tried at the next build. A larger file is not tried alone;
+if MOTIS refuses it during the import, that refusal is kept the same way and the next build reads
+the backup at once. How long a trial takes is not measured.
+
+**Four minutes at a NeTEx stop.** MOTIS reads no time to change in a NeTEx file and gives every such
+stop its own default, 2 minutes. When the session's inbox holds a NeTEx file, the build sets
+`timetable.default_transfer_time: 4`, MOTIS's one value for the whole timetable. The GTFS stops the
+4-minute rule deliberately leaves at 2 minutes (the provider publishes a shorter link from them)
+then get their 2 minutes in writing in the GTFS copy, so **every GTFS copy is made once more** at
+the first such build. This holds for every MOTIS session with a NeTEx file, `eu19-transit-motis`
+included: at its next rebuild its NeTEx stops go from 2 to 4 minutes, and coverage results there
+may change.
+
+**What reading NeTEx costs:**
+
+- A provider's published times to change are not read for its stops: MOTIS reads them in GTFS
+  `transfers.txt` only. Switzerland's and Germany's NeTEx stops get the flat 4 minutes.
+- SNCF's main dataset is published in both formats. Its own times (above) go with its GTFS file,
+  so with its NeTEx file read the engine gives SNCF's stops 4 minutes. The Journey page recognises
+  SNCF's stops by the ids of the GTFS file; whether the NeTEx file names them the same way is not
+  checked.
+- The first build reads larger files (Germany: 2 GB in NeTEx, 559 MB in GTFS) and makes every GTFS
+  copy again.
+
+**Not covered:** a NeTEx file MOTIS reads without an error and takes no trip from, or fewer. The
+build cannot see it. After the first build, compare per dataset the stations the engine serves
+(`GET /api/v6/map/stops`, stop ids `<dataset>_…`; admin-guide §6.38). Also not known: whether
+MOTIS 2.11.2 loads the French profile at all, and Norway's Nordic profile, whose courses follow
+plain `JourneyPattern`s: by the structure rule its GTFS backup is read.
+
+**Beside the build:** a French-profile provider's stops are extracted for the station module like
+any NeTEx feed's (`station_extract` now reads `netex_fr`), so each one is a new feed there, to
+accept, beside its GTFS backup's.
+
 ## 6. Open points
 
 1. ~~Memory of a France + Switzerland import.~~ Measured 2026-12-27, §5: 21.5 GiB at most for the
@@ -625,6 +712,7 @@ that provider, rebuild. The page follows from the refresh, the engine from the b
 5. Transfer times: MOTIS reads them from GTFS `transfers.txt` only, not from NeTEx. Where a GTFS feed
    gives none, the build writes 4 minutes (§5), or SNCF's own times at SNCF's stops. Raising
    MOTIS's longest walk (`timetable.max_footpath_length`, 15 minutes) would let it hold SNCF's long
-   times in full; what that costs a build is not measured.
+   times in full; what that costs a build is not measured. A NeTEx stop gets 4 minutes since
+   2027-01-01, whatever its provider publishes (§5, "NeTEx first").
 6. The OSM extract must keep footpaths in cities; the `rail-focused` filter was built for OTP and is
    not meant for this.

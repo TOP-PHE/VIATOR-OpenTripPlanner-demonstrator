@@ -180,3 +180,60 @@ def test_the_log_tells_the_feeds_copied_only_for_their_times_in_one_line():
     ]
     assert gc.short_notes(notes[:3]) == notes[:3]
     assert gc.short_notes([]) == []
+
+
+# ─────────────────────── when MOTIS itself counts four minutes ───────────────────────
+# A session with a NeTEx file sets MOTIS's own default to four minutes
+# (`motis_config.change_minutes`): a stop a provider left at two minutes or
+# less then needs its two minutes in writing, or the setting would lengthen it.
+
+# A and B are one minute apart by the provider's own word: VIATOR leaves both
+# at MOTIS's two minutes, so that this change is not lengthened. C has nothing.
+_THREE_STOPS = "stop_id,stop_name,location_type\nA,Alpha,\nB,Beta,0\nC,Gamma,\n"
+_SHORT = {"stops.txt": _THREE_STOPS, "transfers.txt": HEADER + "A,B,2,60\n"}
+
+
+def _zip(tmp_path: Path, members: dict[str, str]) -> Path:
+    src = tmp_path / "in.zip"
+    with zipfile.ZipFile(src, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, body in members.items():
+            z.writestr(name, body)
+    return src
+
+
+def test_a_stop_left_at_two_minutes_gets_them_in_writing_when_motis_counts_four(tmp_path):
+    with zipfile.ZipFile(_zip(tmp_path, _SHORT)) as zin:
+        plain = ct.plan(zin)
+        raised = ct.plan(zin, engine_default=ct.UNPUBLISHED_MINUTES)
+    # MOTIS's own two minutes: A and B need no row, they already get them.
+    assert plain.own == {"C": ct.UNPUBLISHED_MINUTES}
+    assert plain.kept_short == 0
+    # Four minutes in MOTIS: without a row, A and B would be lengthened to four.
+    assert raised.own == {"A": 2, "B": 2, "C": ct.UNPUBLISHED_MINUTES}
+    assert raised.kept_short == 2
+
+
+def test_the_copy_writes_those_two_minutes(tmp_path):
+    dest = tmp_path / "out.zip"
+    stats = gc.clean_zip(_zip(tmp_path, _SHORT), dest, None, ct.UNPUBLISHED_MINUTES)
+    assert stats is not None
+    rows = _transfers(dest)
+    assert ("A", "B", "2", "60") in rows  # the provider's own row stays
+    assert {("A", "A", "2", "120"), ("B", "B", "2", "120"), ("C", "C", "2", "240")} <= set(rows)
+
+
+def test_a_feed_that_publishes_everything_gets_no_copy_either_way(tmp_path):
+    members = {"stops.txt": STOPS, "transfers.txt": HEADER + "A,A,2,60\nB,B,2,300\n"}
+    for minutes in (ct.ENGINE_DEFAULT_MINUTES, ct.UNPUBLISHED_MINUTES):
+        assert gc.clean_zip(_zip(tmp_path, members), tmp_path / "out.zip", None, minutes) is None
+
+
+def test_the_note_of_such_a_copy_is_still_counted_in_the_job_log(tmp_path):
+    stats = gc.clean_zip(_zip(tmp_path, _SHORT), tmp_path / "out.zip", None, ct.UNPUBLISHED_MINUTES)
+    summary = stats.summary()
+    assert summary == (
+        "4 min to change where none is published: 1 stops, 2 stops kept at 2 min in writing"
+    )
+    notes = gc.short_notes([f"gtfs for MOTIS: in.zip rewritten ({summary})"] * 2)
+    assert len(notes) == 1
+    assert "2 feeds rewritten only to give 4 min to change" in notes[0]

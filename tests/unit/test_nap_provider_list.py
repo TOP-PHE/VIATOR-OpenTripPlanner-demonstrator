@@ -277,7 +277,7 @@ def test_check_options() -> None:
     assert options.countries == ("FR", "CH")
     assert options.groups == ("rail", "bus")
     assert npl.check_options(["FR"], None).groups == modes.ALL_GROUPS
-    assert npl.covered_countries() == ("CH", "DE", "FR")
+    assert npl.covered_countries() == ("AT", "BE", "CH", "DE", "DK", "FR", "LU", "NL", "NO", "SE")
 
 
 @pytest.mark.parametrize("countries", [[], ["IT"], ["FR", "XX"]])
@@ -332,10 +332,226 @@ def test_rows_are_ordered_and_totals_counted() -> None:
         "kept_sharing_a_dataset": 0,
         "kept_by_country": {"CH": 1, "FR": 2},
         "kept_by_licence": {"lov2": 1, "not stated": 1, "odc-odbl": 1},
+        "kept_by_format": {"GTFS": 3},
+        "backups_kept": 0,
+        "made_backup_in_session": 0,
+        "kept_needing_an_account": 0,
         "skipped_by_reason": {"aggregate": 1},
     }
 
 
 def test_every_reason_has_its_sentence() -> None:
     used = {"other_modes", "modes_unknown", "expired", "unavailable", "aggregate", "licence"}
-    assert used | {"already_in_session"} == set(npl.REASON_TEXTS)
+    netex = {"no_timetable", "several_files"}
+    assert used | netex | {"already_in_session"} == set(npl.REASON_TEXTS)
+
+
+# ─────────────────────── NeTEx first, GTFS as backup ───────────────────────
+
+
+def _netex(rid: int, **over: Any) -> dict[str, Any]:
+    resource = _resource(rid, format="NeTEx", **over)
+    resource["metadata"]["stats"] = {"stop_places_count": 150}
+    return resource
+
+
+def _pair_dataset(title: str = "Tango") -> dict[str, Any]:
+    return _dataset(title, [_resource(1), _netex(2)])
+
+
+def _rows(result: npl.ProviderList) -> dict[str | None, npl.Row]:
+    """The rows by their feed's id (a skipped row of a new feed has none)."""
+    return {r.feed_id: r for r in result.rows}
+
+
+def _providers_by_id(result: npl.ProviderList) -> dict[str, dict[str, Any]]:
+    return {p["id"]: p for p in result.providers}
+
+
+def test_without_the_option_a_netex_file_gives_no_row() -> None:
+    rows = npl.french_rows([_pair_dataset()], _options())
+    assert [(r.feed_id, r.format, r.backup_for) for r in rows] == [("TDG1", "GTFS", None)]
+
+
+def test_one_file_of_each_the_netex_one_is_the_provider_the_gtfs_one_its_backup() -> None:
+    result = npl.generate(_options(prefer_netex=True), french_catalogue=[_pair_dataset()])
+    assert {i: (r.format, r.backup_for, r.kept) for i, r in _rows(result).items()} == {
+        "TDG2": ("NeTEx", None, True),
+        "TDG1": ("GTFS", "TDG2", True),
+    }
+    by_id = _providers_by_id(result)
+    assert by_id["TDG2"]["timetable"]["format"] == "netex_fr"
+    assert ingestion.BACKUP_FOR not in by_id["TDG2"]
+    assert by_id["TDG1"][ingestion.BACKUP_FOR] == "TDG2"
+    assert _rows(result)["TDG2"].stops == 150  # a NeTEx file counts its stop places
+    # What is generated is what a session's config accepts.
+    kept = ingestion.normalize_providers({"sources": {"providers": result.providers}})
+    assert {p["id"]: p.get(ingestion.BACKUP_FOR) for p in kept} == {"TDG2": None, "TDG1": "TDG2"}
+    totals = result.totals()
+    assert totals["kept_by_format"] == {"GTFS": 1, "NeTEx": 1}
+    assert totals["backups_kept"] == 1
+
+
+def test_a_netex_file_alone_is_a_provider() -> None:
+    result = npl.generate(
+        _options(prefer_netex=True), french_catalogue=[_dataset("Tango", [_netex(2)])]
+    )
+    assert [(r.feed_id, r.format, r.backup_for) for r in result.rows] == [("TDG2", "NeTEx", None)]
+
+
+@pytest.mark.parametrize(
+    "resources",
+    [[_resource(1), _resource(3), _netex(2)], [_resource(1), _netex(2), _netex(4)]],
+)
+def test_several_files_of_a_format_cannot_be_paired(resources: list[dict[str, Any]]) -> None:
+    result = npl.generate(
+        _options(prefer_netex=True), french_catalogue=[_dataset("Métropole", resources)]
+    )
+    netex = [r for r in result.rows if r.format == "NeTEx"]
+    gtfs = [r for r in result.rows if r.format == "GTFS"]
+    assert {r.reason for r in netex} == {"several_files"}
+    assert all(r.kept and r.backup_for is None for r in gtfs)
+
+
+def test_a_netex_file_of_stops_only_is_no_timetable() -> None:
+    stops_only = _netex(2, features=["stops", "networks"])
+    stated = _netex(4)
+    stated["metadata"]["features"] = {"timetables": False}
+    for resource in (stops_only, stated):
+        result = npl.generate(
+            _options(prefer_netex=True),
+            french_catalogue=[_dataset("Tango", [_resource(1), resource])],
+        )
+        reasons = {r.format: r.reason for r in result.rows}
+        assert reasons == {"NeTEx": "no_timetable", "GTFS": None}
+        # Its GTFS file is then a provider like any other.
+        assert result.providers[0].get(ingestion.BACKUP_FOR) is None
+
+
+def test_the_gtfs_file_of_an_expired_netex_one_is_no_backup() -> None:
+    old = _netex(2)
+    old["metadata"]["end_date"] = "2026-01-01"
+    result = npl.generate(
+        _options(prefer_netex=True), french_catalogue=[_dataset("Tango", [_resource(1), old])]
+    )
+    assert {r.format: (r.reason, r.backup_for) for r in result.rows} == {
+        "NeTEx": ("expired", None),
+        "GTFS": (None, None),
+    }
+    assert ingestion.BACKUP_FOR not in result.providers[0]
+
+
+def test_sncf_s_own_change_times_go_with_its_gtfs_file_only() -> None:
+    dataset = _pair_dataset("SNCF")
+    dataset["slug"] = sncf_change_times.TIMETABLE_DATASET
+    by_id = _providers_by_id(npl.generate(_options(prefer_netex=True), french_catalogue=[dataset]))
+    assert "mct_url" not in by_id["TDG2"]
+    assert by_id["TDG1"]["mct_url"] == sncf_change_times.URL
+
+
+def test_a_gtfs_provider_the_session_has_becomes_the_backup_of_the_new_netex_one() -> None:
+    catalogue = [_pair_dataset()]
+    first = npl.generate(_options(), french_catalogue=catalogue)
+    assert [p["id"] for p in first.providers] == ["TDG1"]
+
+    # Added by hand earlier, under another id.
+    by_hand = {**first.providers[0], "id": "TANGO"}
+    again = npl.generate(
+        _options(prefer_netex=True), french_catalogue=catalogue, existing_providers=[by_hand]
+    )
+    assert {i: (r.reason, r.backup_for) for i, r in _rows(again).items()} == {
+        "TDG2": (None, None),
+        "TANGO": ("already_in_session", "TDG2"),
+    }
+    assert dict(again.links) == {"TANGO": "TDG2"}
+    assert again.totals()["made_backup_in_session"] == 1
+    providers, links = again.chosen(None)
+    assert [p["id"] for p in providers] == ["TDG2"]
+    assert links == {"TANGO": "TDG2"}
+    # The NeTEx row left unticked: nothing is added and nothing becomes a backup.
+    assert again.chosen([]) == ([], {})
+
+    # Once both are there, a new list proposes nothing.
+    both = [*providers, {**by_hand, ingestion.BACKUP_FOR: "TDG2"}]
+    third = npl.generate(
+        _options(prefer_netex=True), french_catalogue=catalogue, existing_providers=both
+    )
+    assert third.providers == []
+    assert {r.reason for r in third.rows} == {"already_in_session"}
+
+
+def test_a_backup_ticked_without_its_other_provider_is_a_provider_like_any_other() -> None:
+    result = npl.generate(_options(prefer_netex=True), french_catalogue=[_pair_dataset()])
+    providers, links = result.chosen(["TDG1"])
+    assert [p["id"] for p in providers] == ["TDG1"]
+    assert ingestion.BACKUP_FOR not in providers[0]
+    assert links == {}
+    # The list itself is not changed by the choice.
+    assert _providers_by_id(result)["TDG1"][ingestion.BACKUP_FOR] == "TDG2"
+
+
+# ─────────────────────── the other countries ───────────────────────
+
+
+def test_a_country_published_in_both_formats_gives_its_gtfs_file_alone_without_the_option() -> None:
+    result = npl.generate(_options(("NO",)))
+    assert [(r.feed_id, r.format) for r in result.rows] == [("NOGTFS", "GTFS")]
+
+
+def test_a_country_published_in_both_formats_gives_the_pair_with_the_option() -> None:
+    result = npl.generate(_options(("NO",), prefer_netex=True))
+    assert {i: (r.format, r.backup_for) for i, r in _rows(result).items()} == {
+        "NONETEX": ("NeTEx", None),
+        "NOGTFS": ("GTFS", "NONETEX"),
+    }
+    kept = ingestion.normalize_providers({"sources": {"providers": result.providers}})
+    by_id = {p["id"]: p for p in kept}
+    assert by_id["NONETEX"]["timetable"]["format"] == "netex_nordic"
+    assert by_id["NONETEX"].get(ingestion.BACKUP_FOR) is None
+    assert by_id["NOGTFS"][ingestion.BACKUP_FOR] == "NONETEX"
+
+
+def test_a_country_with_one_format_is_the_same_with_or_without_the_option() -> None:
+    for country, feed in (("NL", "NLGTFS"), ("LU", "LUNETEX")):
+        for prefer in (False, True):
+            result = npl.generate(_options((country,), prefer_netex=prefer))
+            assert [(r.feed_id, r.backup_for) for r in result.rows] == [(feed, None)]
+
+
+def test_the_generated_national_feeds_pass_the_session_config_check() -> None:
+    countries = tuple(npl.NATIONAL_FEEDS)
+    result = npl.generate(_options(countries, prefer_netex=True))
+    kept = ingestion.normalize_providers({"sources": {"providers": result.providers}})
+    assert len(kept) == len(result.providers) == sum(len(f) for f in npl.NATIONAL_FEEDS.values())
+    assert ingestion.motis_only_problem(kept, "motis") is None
+    # Every twin names a feed of its own country, and that feed names it back.
+    for feeds in npl.NATIONAL_FEEDS.values():
+        by_id = {f.id: f for f in feeds}
+        for feed in feeds:
+            if feed.twin:
+                assert by_id[feed.twin].twin == feed.id
+                assert by_id[feed.twin].is_netex != feed.is_netex
+
+
+def test_a_feed_given_to_an_account_only_says_so_and_takes_the_country_s_credential() -> None:
+    assert npl.accounts_by_country().keys() == {"AT", "SE"}
+    cred = "3f2b8c1e-0000-4000-8000-000000000001"
+    result = npl.generate(_options(("SE", "NO"), prefer_netex=True, credentials={"SE": cred}))
+    by_id = {p["id"]: p for p in result.providers}
+    assert by_id["SENETEX"]["timetable_credential_id"] == cred
+    assert by_id["SEGTFS"]["timetable_credential_id"] == cred
+    assert "timetable_credential_id" not in by_id["NONETEX"]
+    assert {r.feed_id: bool(r.account) for r in result.rows} == {
+        "SENETEX": True,
+        "SEGTFS": True,
+        "NONETEX": False,
+        "NOGTFS": False,
+    }
+    assert result.totals()["kept_needing_an_account"] == 2
+
+
+def test_check_credentials() -> None:
+    assert npl.check_credentials({" se": " abc ", "NO": " "}, ["SE", "NO"]) == {"SE": "abc"}
+    assert npl.check_credentials(None, ["SE"]) == {}
+    with pytest.raises(ValueError, match="credentials"):
+        npl.check_credentials({"AT": "abc"}, ["SE"])

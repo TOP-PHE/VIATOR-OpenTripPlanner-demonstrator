@@ -294,9 +294,11 @@ def test_a_new_file_redoes_the_copy_of_sncf_only(tmp_path, monkeypatch) -> None:
     made: list[str] = []
     real = gc.clean_zip
 
-    def clean(src: Path, dest: Path, table: sncf.SncfTimes | None) -> gc.CleanStats | None:
+    def clean(
+        src: Path, dest: Path, table: sncf.SncfTimes | None, engine_default: int
+    ) -> gc.CleanStats | None:
         made.append(src.name)
-        return real(src, dest, table)
+        return real(src, dest, table, engine_default)
 
     monkeypatch.setattr(worker.gtfs_motis_clean, "clean_zip", clean)
 

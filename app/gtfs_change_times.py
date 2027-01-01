@@ -28,8 +28,15 @@ SNCF publishes its times in a file of their own (`sncf_change_times`). Given tha
 between two stops of one station (a coach and a train, a TER and a TGV) when SNCF asks
 more there than at either stop.
 
-Not covered: a walk longer than four minutes gets no time to spare, and NeTEx
-feeds, whose times MOTIS does not read at all.
+MOTIS reads no time to change in a NeTEx feed at all: every NeTEx stop takes
+its one default. A build that reads a NeTEx feed raises that default to four
+minutes (`motis_config.change_minutes`), and the default is the whole
+timetable's. `plan(engine_default=4)` then writes the two minutes of a GTFS
+stop that was left without a row on purpose (a shorter time is published from
+it), so that the raised default does not lengthen it.
+
+Not covered: a walk longer than four minutes gets no time to spare, and the
+times a NeTEx feed publishes, which MOTIS does not read.
 """
 
 from __future__ import annotations
@@ -70,6 +77,7 @@ class ChangePlan:
     between: dict[Pair, int] = field(default_factory=dict)  # new rows between two stops
     sncf_stops: int = 0  # stops that take their time from SNCF's file
     asks_sncf: bool = False  # the feed has SNCF stops without a time: the file matters
+    kept_short: int = 0  # stops of `own` written at MOTIS's usual two minutes
 
     def minutes(self, pair: Pair) -> int:
         """What a row without a time gets."""
@@ -83,7 +91,9 @@ class ChangePlan:
 
     def summary(self) -> str:
         text = f"{UNPUBLISHED_MINUTES} min to change where none is published: "
-        text += f"{len(self.own) - self.inherited - self.sncf_stops} stops"
+        text += f"{len(self.own) - self.inherited - self.sncf_stops - self.kept_short} stops"
+        if self.kept_short:
+            text += f", {self.kept_short} stops kept at {ENGINE_DEFAULT_MINUTES} min in writing"
         if self.inherited:
             text += f", {self.inherited} platforms given their station's time"
         text += f", {self.blanks} rows without a time" if self.blanks else ""
@@ -176,12 +186,37 @@ def _usual_minutes(of_station: int | None, stop: SncfStop | None, sncf: SncfTime
     return UNPUBLISHED_MINUTES
 
 
+def _write_down(
+    found: ChangePlan,
+    stop: str,
+    minutes: int,
+    engine_default: int,
+    *,
+    inherited: bool,
+    from_sncf: bool,
+) -> None:
+    """What `stop` gets in the plan: its own time when over MOTIS's two
+    minutes; else those two minutes, in writing only when the build's default
+    is longer (the stop is left short on purpose)."""
+    if minutes > ENGINE_DEFAULT_MINUTES:
+        found.own[stop] = minutes
+        found.inherited += inherited
+        found.sncf_stops += from_sncf
+    elif engine_default > ENGINE_DEFAULT_MINUTES:
+        found.own[stop] = ENGINE_DEFAULT_MINUTES
+        found.kept_short += 1
+
+
 def plan(
-    zin: zipfile.ZipFile, folder: str = "", sncf: SncfTimes | None = None
+    zin: zipfile.ZipFile,
+    folder: str = "",
+    sncf: SncfTimes | None = None,
+    engine_default: int = ENGINE_DEFAULT_MINUTES,
 ) -> ChangePlan | None:
     """What to write in the feed's `transfers.txt`, None when nothing has to change.
     `folder` is where the zip keeps its GTFS files, `sncf` the times SNCF publishes
-    apart. Raises csv.Error on a file the csv module cannot read."""
+    apart, `engine_default` what MOTIS counts at a stop without a time in this build
+    (raised for NeTEx feeds). Raises csv.Error on a file the csv module cannot read."""
     found, shortest = _read_published(zin, folder + TRANSFERS)
     of_sncf: dict[str, SncfStop] = {}
     for row in _records(zin, folder + STOPS):
@@ -194,10 +229,14 @@ def plan(
             of_sncf[stop] = sncf_stop
         minutes = _usual_minutes(of_station, sncf_stop, sncf)
         minutes = min(minutes, shortest.get(stop, minutes))
-        if minutes > ENGINE_DEFAULT_MINUTES:
-            found.own[stop] = minutes
-            found.inherited += of_station is not None
-            found.sncf_stops += sncf is not None and sncf_stop is not None
+        _write_down(
+            found,
+            stop,
+            minutes,
+            engine_default,
+            inherited=of_station is not None,
+            from_sncf=sncf is not None and sncf_stop is not None,
+        )
     found.asks_sncf = bool(of_sncf)
     if sncf is not None:
         found.between = _between(of_sncf, found, sncf)

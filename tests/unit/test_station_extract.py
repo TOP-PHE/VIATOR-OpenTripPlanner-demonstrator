@@ -822,6 +822,18 @@ NORDIC_LINE = _delivery(
 )
 
 
+def test_the_french_netex_profile_is_read_like_the_other_netex_files(tmp_path: Path) -> None:
+    # `netex_fr` (a MOTIS session's NeTEx-first provider) gets its extract from the NeTEx reader
+    archive = _zip(
+        tmp_path / "fr.zip",
+        {"zz_fr.xml": _delivery(EPIP_TIMETABLE + EPIP_SERVICE + EPIP_SITE)},
+    )
+    provider = _provider("netex_fr")
+    result = _build(provider, archive, tmp_path)
+    rows = _by_key(_msmm_check(result.path_gz, str(feed_key_for(provider))))
+    assert set(rows) == {"ZZ:StopPlace:99001", "ZZ:StopPlace:99002"}
+
+
 def test_netex_nordic_extract(tmp_path: Path) -> None:
     archive = _zip(
         tmp_path / "nordic.zip",
@@ -928,7 +940,7 @@ def test_refusals(tmp_path: Path) -> None:
     provider = _provider()
     with pytest.raises(ExtractError, match="bad_sha256"):
         _build(provider, archive, tmp_path, sha="A" * 64)
-    provider = _provider("netex_fr")
+    provider = _provider("netex_xx")  # a format VIATOR does not know
     with pytest.raises(ExtractError, match="unsupported_format"):
         _build(provider, archive, tmp_path)
     provider = {**_provider(), "id": "zz lower"}

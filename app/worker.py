@@ -41,7 +41,9 @@ from . import (
     disk_guard,
     engine_demand,
     engine_versions,
+    feed_fetch,
     graph_snapshots,
+    gtfs_change_times,
     gtfs_motis_clean,
     ingestion,
     memory_caps,
@@ -55,6 +57,7 @@ from . import (
     sncf_change_times,
     station_builds,
     station_extract_upload,
+    timetable_backup,
     zip_offsets,
 )
 from .db import SessionLocal
@@ -1650,6 +1653,8 @@ def run_build(
 # deploy path only pulls web/worker; see that module's docstring. The build
 # version can be split from the serve one to try a candidate (VIATOR_MOTIS_BUILD_VERSION).
 _MOTIS_IMAGE = engine_versions.MOTIS_BUILD_IMAGE
+# The MOTIS program inside that image.
+_MOTIS_PROGRAM = "/motis"
 
 
 # Separator the rebuild-log emits between captured stdout and stderr from
@@ -1810,6 +1815,17 @@ def _strip_tiles_block(config_yml: Path) -> None:
     config_yml.write_text("".join(out), encoding="utf-8")  # NOSONAR
 
 
+def _motis_change_notes(sid: str, config_yml: Path, inbox_root: Path) -> list[str]:
+    """Writes the build's time to change into `config.yml` (4 minutes when the
+    inbox holds a NeTEx file) and gives the notes for the job log. Never raises:
+    a build does not fail over this."""
+    try:
+        return motis_config.set_change_minutes(config_yml, motis_config.change_minutes(inbox_root))
+    except Exception as exc:
+        log.warning("MOTIS time to change not written for %s (%s)", sid, type(exc).__name__)
+        return [f"motis: time to change not written ({type(exc).__name__})"]
+
+
 def run_build_motis(
     *, session_id: str | None, max_memory: bool = False, container_name: str | None = None
 ) -> tuple[str, bool, str]:
@@ -1963,10 +1979,15 @@ def run_build_motis(
         ]
         build_map_key = motis_reuse.key_of_map(_MOTIS_IMAGE, pbf)
         netex_notes += sncf_change_times.build_notes(inbox_root)
+        # NeTEx first, GTFS as backup (app/timetable_backup.py): of two
+        # providers of one timetable MOTIS is given one file; a small NeTEx
+        # file is first tried alone, where a refusal costs seconds.
+        backups = _MotisBackups(sid, inbox_root, motis_root)
+        backups.choose(timetable_files, in_container_timetables)
         config_cmd = [
             *common_cmd,
             _MOTIS_IMAGE,
-            "/motis",
+            _MOTIS_PROGRAM,
             "config",
             in_container_pbf,
             *in_container_timetables,
@@ -2027,6 +2048,13 @@ def run_build_motis(
         except Exception as exc:  # never fail the build over this
             log.warning("MOTIS settings not written for %s (%s)", sid, type(exc).__name__)
             setting_notes = [f"motis setting: not written ({type(exc).__name__})"]
+        # Four minutes at a NeTEx stop, whose times MOTIS does not read.
+        change_notes = _motis_change_notes(sid, config_yml, inbox_root)
+        # `motis config` wrote a dataset for every file; those this build does
+        # not read leave config.yml here, the backups kept for a refusal. A
+        # small NeTEx file is first tried alone, where a refusal costs seconds.
+        backups.try_alone(common_cmd)
+        reserve = backups.hold_back(config_yml)
         # What an earlier build of the session has already done (app/motis_reuse.py):
         # the streets and places of the same map, or all a failed build finished.
         reused = _motis_reuse_earlier_build(
@@ -2046,7 +2074,7 @@ def run_build_motis(
         import_cmd = [
             *common_cmd,
             _MOTIS_IMAGE,
-            "/motis",
+            _MOTIS_PROGRAM,
             "import",
             "--data",
             in_container_data,
@@ -2059,6 +2087,8 @@ def run_build_motis(
             _MotisImport(import_cmd, staged=staged, container_name=container_name),
             config_yml,
             error_of=lambda stdout: _split_motis_error(stdout)[1],
+            reserve=reserve,
+            on_refused=backups.refused_in_import,
         )
         refused_notes = reused.left_out + refused_notes
         stage_notes: list[str] = import_proc.lines() if staged else []
@@ -2091,6 +2121,8 @@ def run_build_motis(
             + "".join(
                 f"[viator] {line}\n"
                 for line in gtfs_motis_clean.short_notes(netex_notes)
+                + backups.notes()
+                + change_notes
                 + tz_notes
                 + setting_notes
                 + reused.notes
@@ -2171,6 +2203,233 @@ def _discard_failed_build(build_dir: Path) -> None:
     log.info("removed failed build folder %s", build_dir)
 
 
+# How a trial's import ended when MOTIS printed no message: a crash (abort,
+# segmentation fault) is the file's doing; a kill (a cancel, the disk guard,
+# the kernel) ends the trials; anything else says nothing about the file.
+_TRIAL_CRASHED = frozenset({134, 139})
+_TRIAL_STOPPED = frozenset({137, 143})
+
+
+@dataclass
+class _TrialRun:
+    """The trials of one build: the verdicts, and what was done."""
+
+    trials: timetable_backup.Trials
+    keys: set[str] = field(default_factory=set)  # of the files still there
+    tried: int = 0
+    refused: int = 0
+    stopped: bool = False
+    started: float = field(default_factory=time.monotonic)
+
+    def notes(self) -> list[str]:
+        lines: list[str] = []
+        if self.tried:
+            minutes = (time.monotonic() - self.started) / 60
+            end = ", stopped before the end" if self.stopped else ""
+            lines.append(f"netex trial: {self.tried} files tried alone in {minutes:.1f} min{end}")
+        if self.refused:
+            lines.append(
+                f"netex: {self.refused} files MOTIS refused, in a trial or an earlier import, "
+                "are not given to it"
+            )
+        return lines
+
+
+class _MotisBackups:
+    """Which file of each pair of providers a MOTIS build reads
+    (app/timetable_backup.py). Nothing here fails the build: on an error every
+    file is given to MOTIS, as before, and the log says so."""
+
+    def __init__(self, sid: str, inbox_root: Path, motis_root: Path):
+        self._sid = sid
+        self._inbox_root = inbox_root
+        self._motis_root = motis_root
+        self._choice = timetable_backup.Choice()
+        # Slot ("netex/x.zip") -> the path MOTIS reads it from, in the container.
+        self._paths: dict[str, str] = {}
+        self._left_out: dict[str, str] = {}  # slot -> reason (tried alone, no backup)
+        self._trial_notes: list[str] = []
+        self._trials: timetable_backup.Trials | None = None
+        self._trial_keys: set[str] = set()
+
+    def choose(self, files: list[Path], in_container: list[str]) -> None:
+        self._paths = {
+            f"{f.parent.name}/{f.name}": p for f, p in zip(files, in_container, strict=True)
+        }
+        try:
+            pairs = timetable_backup.pairs_of(_session_providers(self._sid))
+            state_dir = self._inbox_root / "_fetch_state"
+            unreadable: dict[str, str] = {}
+            for pair in pairs:
+                structure = feed_fetch.load_state(state_dir, pair.primary_state).get("structure")
+                if reason := timetable_backup.unreadable_reason(structure):
+                    unreadable[pair.primary_slot] = reason
+            self._choice = timetable_backup.choose(pairs, set(self._paths), unreadable)
+        except Exception as exc:
+            log.warning("MOTIS backups not chosen for %s (%s)", self._sid, type(exc).__name__)
+            self._choice = timetable_backup.Choice(
+                notes=[f"backups: not read ({type(exc).__name__}); every file is given to MOTIS"]
+            )
+
+    def try_alone(self, common_cmd: list[str]) -> None:
+        """Try alone each small NeTEx file the build reads and has no verdict
+        for. A refused one is replaced by its backup, or left out."""
+        try:
+            self._try_alone(common_cmd)
+        except Exception as exc:
+            log.warning("MOTIS trials failed for %s (%s)", self._sid, type(exc).__name__)
+            self._trial_notes.append(f"netex trial: not run ({type(exc).__name__})")
+
+    def _try_alone(self, common_cmd: list[str]) -> None:
+        held = self._choice.held_slots
+        run = _TrialRun(timetable_backup.Trials(self._motis_root))
+        for slot, path in sorted(self._paths.items()):
+            if slot.startswith("netex/") and slot not in held:
+                verdict = self._verdict(run, common_cmd, path)
+                if verdict is not None and not verdict.ok:
+                    run.refused += 1
+                    self._known_refused(slot, verdict.reason)
+        self._trials, self._trial_keys = run.trials, run.keys
+        run.trials.save(run.keys)
+        self._trial_notes += run.notes()
+
+    def _verdict(
+        self, run: _TrialRun, common_cmd: list[str], path: str
+    ) -> timetable_backup.Verdict | None:
+        """What is known of the file MOTIS reads at `path`: the verdict kept
+        for it, else a trial's when the file is small enough for one."""
+        read = _motis_worker_path(path)
+        key = timetable_backup.trial_key(_MOTIS_IMAGE, read)
+        if key is None:
+            return None
+        run.keys.add(key)
+        verdict = run.trials.get(key)
+        # A large file is not tried alone; a refusal met during an earlier
+        # import is known for it all the same.
+        if verdict is not None or run.stopped or not timetable_backup.wants_trial(read):
+            return verdict
+        if time.monotonic() - run.started > timetable_backup.TRIAL_BUDGET_SECONDS:
+            run.stopped = True
+            return None
+        verdict, run.stopped = self._trial(common_cmd, path)
+        run.tried += 1
+        if verdict is not None:
+            run.trials.record(key, verdict)
+        return verdict
+
+    def _known_refused(self, slot: str, reason: str) -> None:
+        """A file MOTIS refused, in a trial or in an earlier import: its
+        backup is read in its place, or it is left out."""
+        name = slot.rsplit("/", 1)[-1]
+        if slot in self._choice.reserve:
+            self._choice.replace(slot, f"MOTIS refused it: {reason}")
+            return
+        self._left_out[slot] = reason
+        self._trial_notes.append(
+            f"motis refused {name}: {reason}. Left out of this build, it has no backup"
+        )
+
+    def _trial(
+        self, common_cmd: list[str], in_container: str
+    ) -> tuple[timetable_backup.Verdict | None, bool]:
+        """One file imported alone, without the map: `(verdict, stopped)`. No
+        verdict when the run says nothing about the file; `stopped` when it
+        was killed (a cancel: no more trials)."""
+        folder = self._motis_root / timetable_backup.TRIAL_DIR / "run"
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True, exist_ok=True)
+        in_container_folder = f"/graphs/motis/{self._sid}/{timetable_backup.TRIAL_DIR}/run"
+        # `common_cmd` ends with the build's working directory: the trial's own here.
+        if common_cmd[-2:-1] != ["-w"]:
+            raise ValueError("the build command no longer ends with its working directory")
+        base = [*common_cmd[:-1], in_container_folder, _MOTIS_IMAGE, _MOTIS_PROGRAM]
+        try:
+            # Constants and names from the filesystem, as the build's own commands.
+            config = subprocess.run(  # noqa: S603
+                [*base, "config", in_container], capture_output=True, text=True, check=False
+            )
+            if config.returncode != 0:
+                return None, config.returncode in _TRIAL_STOPPED
+            try:
+                motis_timezones.set_default_timezones(
+                    folder / motis_reuse.CONFIG_FILE, _motis_dataset_timezones(self._sid)
+                )
+            except Exception as exc:
+                log.warning("MOTIS trial: time zone not written (%s)", type(exc).__name__)
+            proc = subprocess.run(  # noqa: S603
+                [*base, "import", "--data", in_container_folder],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+        if proc.returncode == 0:
+            return timetable_backup.Verdict(ok=True), False
+        message = _split_motis_error(proc.stdout or "")[1]
+        refusal = motis_refused.refused_dataset(message)
+        if refusal is not None:
+            reason = refusal.reason
+        elif message:
+            reason = message
+        elif proc.returncode in _TRIAL_CRASHED:
+            reason = f"MOTIS crashed on it (exit {proc.returncode})"
+        else:
+            return None, proc.returncode in _TRIAL_STOPPED
+        refused = timetable_backup.Verdict(ok=False, reason=timetable_backup.clip_reason(reason))
+        return refused, False
+
+    def hold_back(self, config_yml: Path) -> dict[str, motis_refused.Backup]:
+        """Take out of config.yml the datasets this build does not read.
+        Returns `{a dataset's path: the backup held for it}`."""
+        try:
+            not_read = [h.slot for h in self._choice.held] + list(self._left_out)
+            paths = [self._paths[slot] for slot in not_read if slot in self._paths]
+            blocks = motis_refused.take_out(config_yml, paths)
+            reserve: dict[str, motis_refused.Backup] = {}
+            for read, backup in self._choice.reserve.items():
+                backup_path = self._paths.get(backup, "")
+                if read in self._paths and backup_path in blocks:
+                    reserve[self._paths[read]] = motis_refused.Backup(
+                        backup_path, blocks[backup_path]
+                    )
+            return reserve
+        except Exception as exc:
+            log.warning("MOTIS backups not held back for %s (%s)", self._sid, type(exc).__name__)
+            self._trial_notes.append(
+                f"backups: config.yml not edited ({type(exc).__name__}); "
+                "every file is given to MOTIS"
+            )
+            return {}
+
+    def refused_in_import(self, refusal: motis_refused.Refusal) -> None:
+        """MOTIS refused a NeTEx file during the import: kept like a trial's
+        verdict, so the next build does not meet it again."""
+        slot = next((s for s, p in self._paths.items() if p == refusal.path), "")
+        if self._trials is None or not slot.startswith("netex/"):
+            return
+        key = timetable_backup.trial_key(_MOTIS_IMAGE, _motis_worker_path(refusal.path))
+        if key is None:
+            return
+        self._trials.record(
+            key,
+            timetable_backup.Verdict(ok=False, reason=timetable_backup.clip_reason(refusal.reason)),
+        )
+        self._trial_keys.add(key)
+        self._trials.save(self._trial_keys)
+
+    def notes(self) -> list[str]:
+        return self._trial_notes + self._choice.summary()
+
+
+def _session_providers(session_id: str) -> list[dict[str, Any]]:
+    """The session's providers, normalised. Raises on a database or config error."""
+    with SessionLocal() as db:
+        row = db.get(SessionRow, session_id)
+        config = dict(row.config) if row is not None and row.config else {}
+    return ingestion.normalize_providers(config)
+
+
 def _motis_worker_path(in_container: str) -> Path:
     """Where the worker sees a file named as the MOTIS containers see it
     (`/inbox/…`, `/graphs/…`: `_motis_timetable_path`)."""
@@ -2240,9 +2499,13 @@ _MOTIS_COPIES = {
     "gtfs": _MotisCopy(
         "_gtfs",
         gtfs_motis_clean.CLEANER_VERSION,
-        # The session's inbox holds SNCF's times beside its gtfs/ folder.
+        # The session's inbox holds SNCF's times beside its gtfs/ folder, and
+        # its netex/ folder says what MOTIS counts at a stop without a time.
         lambda src, dest: gtfs_motis_clean.clean_zip(
-            src, dest, sncf_change_times.times_of(src.parent.parent)
+            src,
+            dest,
+            sncf_change_times.times_of(src.parent.parent),
+            motis_config.change_minutes(src.parent.parent),
         ),
         "gtfs",
     ),
@@ -2385,6 +2648,10 @@ def _motis_converted_copy(f: Path, motis_root: Path, notes: list[str]) -> Path |
     try:
         st = f.stat()
         key = f"{copy.version}:{st.st_size}:{st.st_mtime_ns}"
+        # A GTFS copy depends on what MOTIS counts at a stop without a time.
+        minutes = motis_config.change_minutes(f.parent.parent)
+        if copy.label == "gtfs" and minutes != gtfs_change_times.ENGINE_DEFAULT_MINUTES:
+            key += f":default={minutes}"
         # A copy that depends on SNCF's times says so: a new file of theirs redoes it.
         sncf_key = f"{key}:sncf={sncf_change_times.fingerprint(f.parent.parent)}"
         cache.mkdir(parents=True, exist_ok=True)

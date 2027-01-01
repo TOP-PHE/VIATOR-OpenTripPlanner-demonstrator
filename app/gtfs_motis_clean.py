@@ -187,9 +187,15 @@ def _members(
     }
 
 
-def clean_zip(src: Path, dest: Path, sncf: SncfTimes | None = None) -> CleanStats | None:
+def clean_zip(
+    src: Path,
+    dest: Path,
+    sncf: SncfTimes | None = None,
+    engine_default: int = gtfs_change_times.ENGINE_DEFAULT_MINUTES,
+) -> CleanStats | None:
     """Write a copy of the GTFS zip `src` to `dest` with its padded members
-    trimmed; `sncf` holds the times SNCF publishes apart from its feed.
+    trimmed; `sncf` holds the times SNCF publishes apart from its feed,
+    `engine_default` what MOTIS counts at a stop without a time in this build.
     Returns None — and leaves `dest` absent — when no member is padded (or
     none could be trimmed), no JSON member starts with a byte order mark, the
     GTFS files are at the zip's root and the feed publishes a time to change
@@ -199,7 +205,7 @@ def clean_zip(src: Path, dest: Path, sncf: SncfTimes | None = None) -> CleanStat
         padded = _members(zin, ".txt", _is_padded)
         marked = _members(zin, _JSON_SUFFIXES, _has_bom)
         folder = _gtfs_folder(zin)
-        changes = _change_plan(zin, folder, sncf)
+        changes = _change_plan(zin, folder, sncf, engine_default)
         stats = CleanStats(unmarked=sorted(marked), folder=folder, changes=changes)
         if padded or marked or folder:
             _rewrite(zin, tmp, padded, stats)
@@ -254,10 +260,10 @@ def _with_new_transfers(src: Path, tmp: Path, changes: gtfs_change_times.ChangeP
 
 
 def _change_plan(
-    zin: zipfile.ZipFile, folder: str, sncf: SncfTimes | None
+    zin: zipfile.ZipFile, folder: str, sncf: SncfTimes | None, engine_default: int
 ) -> gtfs_change_times.ChangePlan | None:
     try:
-        return gtfs_change_times.plan(zin, folder, sncf)
+        return gtfs_change_times.plan(zin, folder, sncf, engine_default)
     except csv.Error:  # unreadable as CSV: MOTIS's business, not ours
         return None
 
