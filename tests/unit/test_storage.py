@@ -77,6 +77,24 @@ def test_scan_lists_only_what_is_not_in_use(volumes: tuple[Path, Path]) -> None:
     assert report.candidates[0].id == "graphs/motis/eu19/20261001-172636"
 
 
+def test_what_a_failed_build_left_is_listed_and_can_be_deleted(volumes: tuple[Path, Path]) -> None:
+    inbox, graphs = volumes
+    kept = graphs / "motis" / "eu19" / storage.UNFINISHED_DIR
+    _write(kept / "tt.bin", 900)
+    cid = "graphs/motis/eu19/_unfinished"
+
+    report = storage.scan(inbox, graphs, {"eu19", "nap-fr-rail"}, set(), now=NOW)
+    assert _ids(report)[cid] == "unfinished_build"
+    # Never under a build that is running: it may be using it.
+    busy = storage.scan(inbox, graphs, {"eu19", "nap-fr-rail"}, {"eu19"}, now=NOW)
+    assert cid not in _ids(busy)
+
+    deleted, skipped = storage.delete([cid], report, inbox, graphs)
+    assert [d["id"] for d in deleted] == [cid]
+    assert skipped == []
+    assert not kept.exists()
+
+
 def test_served_builds_and_live_files_are_never_candidates(volumes: tuple[Path, Path]) -> None:
     inbox, graphs = volumes
     ids = _ids(storage.scan(inbox, graphs, {"eu19", "nap-fr-rail"}, set(), now=NOW))

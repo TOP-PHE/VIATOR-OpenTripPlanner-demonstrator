@@ -18,7 +18,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from .storage import path_size
+from .storage import UNFINISHED_DIR, path_size
 
 GB = 1024**3
 
@@ -63,19 +63,24 @@ def start_refusal(graph_dir: Path, session_root: Path, min_free_gb: int) -> str 
     """Why a build of the session in `session_root` must not start; None when it may.
 
     A new build takes at least the room of the one it replaces, and the disk
-    must keep `min_free_gb` on top of that. A disk that cannot be read lets the
-    build start: the watch during the build is the guard that matters.
+    must keep `min_free_gb` on top of that. What the session's last failed
+    build left (app/motis_reuse.py) is used up or deleted by this one: its room
+    counts as already there. A disk that cannot be read lets the build start:
+    the watch during the build is the guard that matters.
     """
     free = free_bytes(graph_dir)
     if free is None:
         return None
     last = current_build_bytes(session_root)
-    needed = min_free_gb * GB + last
+    kept = min(last, path_size(session_root / UNFINISHED_DIR))
+    needed = min_free_gb * GB + last - kept
     if free >= needed:
         return None
     return (
         f"not enough free disk: {_gb(free)} free, {_gb(needed)} needed (the session's "
-        f"current build, {_gb(last)}, plus BUILD_MIN_FREE_GB={min_free_gb}). "
+        f"current build, {_gb(last)}, plus BUILD_MIN_FREE_GB={min_free_gb}"
+        + (f", less {_gb(kept)} its last failed build left" if kept else "")
+        + "). "
         "Free space first: Admin → Storage."
     )
 

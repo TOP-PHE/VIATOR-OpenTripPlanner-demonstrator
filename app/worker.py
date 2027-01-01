@@ -48,6 +48,7 @@ from . import (
     motis_build,
     motis_config,
     motis_refused,
+    motis_reuse,
     motis_timezones,
     netex_calendar,
     refresh_progress,
@@ -1960,6 +1961,7 @@ def run_build_motis(
         in_container_timetables = [
             _motis_timetable_path(sid, f, motis_root, netex_notes) for f in timetable_files
         ]
+        build_map_key = motis_reuse.key_of_map(_MOTIS_IMAGE, pbf)
         netex_notes += sncf_change_times.build_notes(inbox_root)
         config_cmd = [
             *common_cmd,
@@ -2025,6 +2027,14 @@ def run_build_motis(
         except Exception as exc:  # never fail the build over this
             log.warning("MOTIS settings not written for %s (%s)", sid, type(exc).__name__)
             setting_notes = [f"motis setting: not written ({type(exc).__name__})"]
+        # What an earlier build of the session has already done (app/motis_reuse.py):
+        # the streets and places of the same map, or all a failed build finished.
+        reused = _motis_reuse_earlier_build(
+            staging,
+            motis_root,
+            build_map_key,
+            [_motis_worker_path(p) for p in in_container_timetables],
+        )
 
         # `/motis import --data <dir>` reads <dir>/config.yml and writes
         # preprocessed data flat into <dir>. Without `--data` it defaults to
@@ -2050,6 +2060,7 @@ def run_build_motis(
             config_yml,
             error_of=lambda stdout: _split_motis_error(stdout)[1],
         )
+        refused_notes = reused.left_out + refused_notes
         stage_notes: list[str] = import_proc.lines() if staged else []
         motis_stdout, motis_error = _split_motis_error(import_proc.stdout or "")
         output = (
@@ -2082,6 +2093,7 @@ def run_build_motis(
                 for line in gtfs_motis_clean.short_notes(netex_notes)
                 + tz_notes
                 + setting_notes
+                + reused.notes
                 + motis_timezones.import_error_lines(staging / "logs" / "tt.txt")
                 + stage_notes
                 + refused_notes
@@ -2094,9 +2106,12 @@ def run_build_motis(
             # eu19 died at "tt 92% sbb: Parse Files" with nothing else).
             # When it stops on an error instead (exit 1), its message goes last,
             # after the end of its own logs, which go with the build's folder.
+            log_tail = _motis_log_tail(staging / "logs")
+            kept = _motis_set_aside(staging, motis_root, refused_notes)
             return (
                 output
-                + "".join(f"[viator] {line}\n" for line in _motis_log_tail(staging / "logs"))
+                + "".join(f"[viator] {line}\n" for line in log_tail)
+                + (f"[viator] motis: {kept}\n" if kept else "")
                 + (f"[viator] motis stopped on an error: {motis_error}\n" if motis_error else "")
                 + f"\n[viator] motis import failed: {_describe_exit(import_proc.returncode)}\n",
                 False,
@@ -2140,9 +2155,12 @@ def _discard_failed_build(build_dir: Path) -> None:
     build's folder, and a failed Europe-wide MOTIS import leaves tens of GB of
     partial street and timetable data behind. On 2026-10-01 about fifteen of
     them filled the 678 GB disk and took the site down (web, postgres). The
-    build log is kept in `rebuild_jobs.log`; the partial data is of no use.
-    Never removes the folder `current` points to.
+    build log is kept in `rebuild_jobs.log`. What a MOTIS import had finished is
+    set aside before this, one folder per session (`_motis_set_aside`); the rest
+    is of no use. Never removes the folder `current` points to.
     """
+    if not build_dir.exists():
+        return
     current = build_dir.parent / "current"
     try:
         if current.is_symlink() and current.resolve() == build_dir.resolve():
@@ -2151,6 +2169,45 @@ def _discard_failed_build(build_dir: Path) -> None:
         return
     shutil.rmtree(build_dir, ignore_errors=True)
     log.info("removed failed build folder %s", build_dir)
+
+
+def _motis_worker_path(in_container: str) -> Path:
+    """Where the worker sees a file named as the MOTIS containers see it
+    (`/inbox/…`, `/graphs/…`: `_motis_timetable_path`)."""
+    volume, _, rel = in_container.lstrip("/").partition("/")
+    return Path(str(settings.inbox_dir if volume == "inbox" else settings.graph_dir)) / rel
+
+
+def _motis_reuse_earlier_build(
+    staging: Path, motis_root: Path, build_map_key: str, timetables: list[Path]
+) -> motis_reuse.Begun:
+    """`motis_reuse.begin` for this build. Never fails it: on an error the
+    import does everything again."""
+    try:
+        config_text = (staging / "config.yml").read_text(encoding="utf-8")
+        return motis_reuse.begin(
+            staging,
+            motis_root,
+            map_key=build_map_key,
+            inputs_key=motis_reuse.key_of_inputs(build_map_key, config_text, timetables),
+        )
+    except Exception as exc:
+        log.exception("MOTIS: nothing taken from an earlier build")
+        return motis_reuse.Begun(
+            [f"motis: nothing taken from an earlier build ({type(exc).__name__})"], []
+        )
+
+
+def _motis_set_aside(staging: Path, motis_root: Path, left_out: list[str]) -> str | None:
+    """`motis_reuse.set_aside` after a failed import; None (the folder is then
+    deleted) on an error too."""
+    try:
+        return motis_reuse.set_aside(
+            staging, motis_root, left_out=left_out, min_free_gb=settings.build_min_free_gb
+        )
+    except Exception:
+        log.exception("MOTIS: the failed build's finished steps were not kept")
+        return None
 
 
 _NETEX_CACHE_DIR = "_netex"
