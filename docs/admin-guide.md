@@ -3975,6 +3975,9 @@ documented in the endpoint docstrings.
   providers. New "Expand all / Collapse all" toolbar at the top of the
   Providers list. Newly-added cards via "+ Add provider" open by
   default (the operator just clicked Add — they want to see the form).
+  The × of a card asks before it removes the provider, and names it. The
+  removal is saved by **Save config** only: before that, reloading the page
+  brings a saved provider back (and drops any other change not saved yet).
 
 **v0.1.11**: worker timing knobs in the UI + header polish:
 

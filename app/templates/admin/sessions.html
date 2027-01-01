@@ -1689,6 +1689,29 @@ function revealProviderCard(form, field) {
 }
 // ── end find a provider ─────────────────────────────────────────────
 
+// ── Remove a provider ───────────────────────────────────────────────
+// The × sits beside the card's Refresh button, and a card removed by mistake
+// takes its settings along. The question names the provider; '' for a card just
+// added and never filled, which has nothing to lose.
+function providerRemovalQuestion(card, savedIds) {
+  const [id, label] = ['.prov-id', '.prov-label'].map(cls => (card.querySelector(cls)?.value || '').trim());
+  if (!id && card.dataset.dirty !== '1') return '';
+  const name = label && id && label !== id ? `${label} (${id})` : label || id || 'this unnamed provider';
+  const undo = savedIds.has(id)
+    ? 'The removal is final when you click Save config. Before that, reloading the page brings the provider back, '
+      + 'and drops any other change not saved yet.'
+    : 'This card is not saved yet: what it holds will be lost.';
+  return `Remove ${name} from the session?\n\n${undo}`;
+}
+
+function removeProviderCard(form, card) {
+  const question = providerRemovalQuestion(card, savedProviderIds(form.dataset.sid));
+  if (question && !confirm(question)) return;
+  card.remove();
+  syncProvidersToolbar(form);
+}
+// ── end remove a provider ───────────────────────────────────────────
+
 // ─── v0.1.19: per-provider status pills ─────────────────────────────
 // The pills sit in the provider card summary and show one of four states:
 //   ok       — file present, fetched within the freshness window
@@ -2978,8 +3001,7 @@ document.querySelectorAll('form[data-form="config"]').forEach(form => {
     if (removeBtn) {
       e.preventDefault();
       const card = removeBtn.closest('.provider-card');
-      if (card) card.remove();
-      syncProvidersToolbar(form);
+      if (card) removeProviderCard(form, card);
       return;
     }
     const refreshBtn = e.target.closest('button[data-action="refresh-provider"]');
