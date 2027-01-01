@@ -14,7 +14,8 @@ import pytest
 
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "measure_double_trips.py"
 _SPEC = importlib.util.spec_from_file_location("measure_double_trips", _PATH)
-assert _SPEC and _SPEC.loader
+assert _SPEC is not None
+assert _SPEC.loader is not None
 m = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = m
 _SPEC.loader.exec_module(m)
