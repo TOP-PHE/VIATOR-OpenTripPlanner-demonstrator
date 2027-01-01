@@ -187,6 +187,70 @@ def _tell(on_refused: Callable[[Refusal], None] | None, refusal: Refusal) -> Non
         log.warning("motis refusal not noted (%s)", type(exc).__name__)
 
 
+class _Refused:
+    """What one build does about the datasets MOTIS refuses, and says of it."""
+
+    def __init__(
+        self,
+        config_yml: Path,
+        reserve: Mapping[str, Backup] | None,
+        on_refused: Callable[[Refusal], None] | None,
+    ) -> None:
+        self._config_yml = config_yml
+        self._held = dict(reserve or {})
+        self._on_refused = on_refused
+        self._notes: list[str] = []
+        self._files: list[str] = []
+        self._replaced: list[str] = []
+
+    @property
+    def count(self) -> int:
+        return len(self._files) + len(self._replaced)
+
+    def stop_at(self, refusal: Refusal, limit: int) -> None:
+        done = "left out or replaced" if self._replaced else "left out"
+        self._notes.append(
+            f"motis refused {refusal.file} too, after {limit} feeds {done}: the build stops there"
+        )
+
+    def act_on(self, refusal: Refusal) -> bool:
+        """The refused dataset replaced by its backup, else left out. False when
+        config.yml could not be changed: the import is not run again."""
+        backup = self._held.pop(refusal.path, None)
+        if backup is not None and put_in_place(self._config_yml, refusal.path, backup.block):
+            _tell(self._on_refused, refusal)
+            self._replaced.append(f"{refusal.file} by {backup.file}")
+            self._notes.append(
+                f"motis refused {refusal.file}: {refusal.reason}. "
+                f"Its backup {backup.file} is read in its place; the import was run again"
+            )
+            return True
+        if drop_dataset(self._config_yml, refusal.path) is None:
+            return False
+        _tell(self._on_refused, refusal)
+        self._files.append(refusal.file)
+        self._notes.append(
+            f"motis refused {refusal.file}: {refusal.reason}. "
+            "Left out of this build; the import was run again without it"
+        )
+        return True
+
+    def notes(self) -> list[str]:
+        """One line per dataset refused, then the totals."""
+        notes = list(self._notes)
+        if self._replaced:
+            notes.append(
+                f"motis: {len(self._replaced)} feeds replaced by their backup in this build: "
+                + ", ".join(self._replaced)
+            )
+        if self._files:
+            notes.append(
+                f"motis: {len(self._files)} feeds left out of this build, "
+                "their trips are missing: " + ", ".join(self._files)
+            )
+        return notes
+
+
 def run_leaving_out_refused(
     attempt: Callable[[], Any],
     config_yml: Path,
@@ -203,10 +267,7 @@ def run_leaving_out_refused(
     found there is replaced by its backup, any other is left out. `on_refused`
     is told each refusal acted on.
     Returns the last result and one log line per dataset refused."""
-    notes: list[str] = []
-    files: list[str] = []
-    replaced: list[str] = []
-    held = dict(reserve or {})
+    done = _Refused(config_yml, reserve, on_refused)
     while True:
         proc = attempt()
         if proc.returncode == 0:
@@ -214,38 +275,9 @@ def run_leaving_out_refused(
         refusal = refused_dataset(error_of(proc.stdout or ""))
         if refusal is None:
             break
-        if len(files) + len(replaced) >= limit:
-            done = "left out or replaced" if replaced else "left out"
-            notes.append(
-                f"motis refused {refusal.file} too, after {limit} feeds {done}: "
-                "the build stops there"
-            )
+        if done.count >= limit:
+            done.stop_at(refusal, limit)
             break
-        backup = held.pop(refusal.path, None)
-        if backup is not None and put_in_place(config_yml, refusal.path, backup.block):
-            _tell(on_refused, refusal)
-            replaced.append(f"{refusal.file} by {backup.file}")
-            notes.append(
-                f"motis refused {refusal.file}: {refusal.reason}. "
-                f"Its backup {backup.file} is read in its place; the import was run again"
-            )
-            continue
-        if drop_dataset(config_yml, refusal.path) is None:
+        if not done.act_on(refusal):
             break
-        _tell(on_refused, refusal)
-        files.append(refusal.file)
-        notes.append(
-            f"motis refused {refusal.file}: {refusal.reason}. "
-            "Left out of this build; the import was run again without it"
-        )
-    if replaced:
-        notes.append(
-            f"motis: {len(replaced)} feeds replaced by their backup in this build: "
-            + ", ".join(replaced)
-        )
-    if files:
-        notes.append(
-            f"motis: {len(files)} feeds left out of this build, their trips are missing: "
-            + ", ".join(files)
-        )
-    return proc, notes
+    return proc, done.notes()

@@ -520,6 +520,44 @@ def _skip_reason(
     return None
 
 
+def _day(metadata: dict[str, Any], key: str) -> str | None:
+    value = metadata.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _netex_skip_reason(resource: dict[str, Any], unpaired: bool) -> str | None:
+    """Why a NeTEx file the common rules keep is left out all the same."""
+    if _holds_no_timetable(resource):
+        return "no_timetable"
+    return "several_files" if unpaired else None
+
+
+def _french_provider(
+    dataset: dict[str, Any], resource: dict[str, Any], label: str, country: str | None, netex: bool
+) -> dict[str, Any]:
+    provider: dict[str, Any] = {
+        # The resource id is the NAP's own, stable across file rotations,
+        # so the same feed keeps the same provider id at every generation.
+        "id": f"TDG{resource['id']}",
+        "label": label,
+        "country_iso": country,
+        "timetable": {
+            "format": "netex_fr" if netex else "gtfs",
+            "source": "nap",
+            "resolver": {
+                "type": "tdg",
+                "dataset_id": str(dataset.get("id") or ""),
+                "resource_id": resource["id"],
+            },
+        },
+    }
+    # SNCF's own times to change go with its GTFS file: MOTIS reads no
+    # time to change for a NeTEx stop.
+    if dataset.get("slug") == sncf_change_times.TIMETABLE_DATASET and not netex:
+        provider["mct_url"] = sncf_change_times.URL
+    return provider
+
+
 def _french_row(
     dataset: dict[str, Any],
     resource: dict[str, Any],
@@ -535,39 +573,17 @@ def _french_row(
     stats = _dict(metadata.get("stats"))
     row_groups = resource_groups(resource)
     licence = str(dataset.get("licence") or "").strip() or None
-    last_day = metadata.get("end_date") if isinstance(metadata.get("end_date"), str) else None
-    first_day = metadata.get("start_date") if isinstance(metadata.get("start_date"), str) else None
+    last_day = _day(metadata, "end_date")
+    first_day = _day(metadata, "start_date")
     aggregate = is_aggregate(dataset)
     country = dataset_country(dataset)
     label = _label(dataset, resource, several)
     reason = _skip_reason(row_groups, resource, last_day, aggregate, licence, options)
     if netex and reason is None:
-        if _holds_no_timetable(resource):
-            reason = "no_timetable"
-        elif unpaired:
-            reason = "several_files"
+        reason = _netex_skip_reason(resource, unpaired)
     provider: dict[str, Any] | None = None
     if reason is None:
-        provider = {
-            # The resource id is the NAP's own, stable across file rotations,
-            # so the same feed keeps the same provider id at every generation.
-            "id": f"TDG{resource['id']}",
-            "label": label,
-            "country_iso": country,
-            "timetable": {
-                "format": "netex_fr" if netex else "gtfs",
-                "source": "nap",
-                "resolver": {
-                    "type": "tdg",
-                    "dataset_id": str(dataset.get("id") or ""),
-                    "resource_id": resource["id"],
-                },
-            },
-        }
-        # SNCF's own times to change go with its GTFS file: MOTIS reads no
-        # time to change for a NeTEx stop.
-        if dataset.get("slug") == sncf_change_times.TIMETABLE_DATASET and not netex:
-            provider["mct_url"] = sncf_change_times.URL
+        provider = _french_provider(dataset, resource, label, country, netex)
     return Row(
         status=KEPT if reason is None else SKIPPED,
         reason=reason,
@@ -591,7 +607,9 @@ def _as_backup(row: Row, of: Row) -> Row:
     """`row` as the backup of `of`, when both are kept."""
     if row.provider is None or of.provider is None:
         return row
-    return replace(
+    # `replace` gives a Row for a Row, and mypy checks it. python:S5886 reads
+    # the bound of its type variable instead: a false positive, suppressed.
+    return replace(  # NOSONAR
         row,
         provider={**row.provider, ingestion.BACKUP_FOR: of.provider["id"]},
         backup_for=of.provider["id"],
@@ -662,6 +680,36 @@ def _listed(feed: Feed, by_id: Mapping[str, Feed], options: Options) -> tuple[bo
     return not feed.is_netex, None
 
 
+def _national_row(country: str, feed: Feed, backup_for: str | None, options: Options) -> Row:
+    """The row of one national feed: kept when it carries a mode asked for."""
+    word = NETEX if feed.is_netex else GTFS
+    if not set(feed.groups) & set(options.groups):
+        return Row(
+            status=SKIPPED,
+            reason="other_modes",
+            country=country,
+            label=feed.label,
+            groups=feed.groups,
+            format=word,
+            account=feed.account,
+        )
+    provider = _national_provider(country, feed, options)
+    if backup_for:
+        provider[ingestion.BACKUP_FOR] = backup_for
+    return Row(
+        status=KEPT,
+        reason=None,
+        country=country,
+        label=feed.label,
+        groups=feed.groups,
+        provider=provider,
+        format=word,
+        feed_id=feed.id,
+        backup_for=backup_for,
+        account=feed.account,
+    )
+
+
 def national_rows(options: Options) -> list[Row]:
     rows: list[Row] = []
     for country in options.countries:
@@ -669,26 +717,8 @@ def national_rows(options: Options) -> list[Row]:
         by_id = {f.id: f for f in feeds}
         for feed in feeds:
             listed, backup_for = _listed(feed, by_id, options)
-            if not listed:
-                continue
-            wanted = bool(set(feed.groups) & set(options.groups))
-            provider = _national_provider(country, feed, options) if wanted else None
-            if provider is not None and backup_for:
-                provider[ingestion.BACKUP_FOR] = backup_for
-            rows.append(
-                Row(
-                    status=KEPT if wanted else SKIPPED,
-                    reason=None if wanted else "other_modes",
-                    country=country,
-                    label=feed.label,
-                    groups=feed.groups,
-                    provider=provider,
-                    format=NETEX if feed.is_netex else GTFS,
-                    feed_id=feed.id if wanted else None,
-                    backup_for=backup_for if wanted else None,
-                    account=feed.account,
-                )
-            )
+            if listed:
+                rows.append(_national_row(country, feed, backup_for, options))
     return rows
 
 
@@ -843,6 +873,17 @@ def generate(
 # ───────────────────────── command line ─────────────────────────
 
 
+def _row_line(r: Row) -> str:
+    what = "kept" if r.kept else f"skipped ({r.reason})"
+    if r.backup_for:
+        what += f", backup of {r.backup_for}"
+    return (
+        f"{r.country}  {r.format:5}  {what:44}  {'+'.join(r.groups) or '?':22}  "
+        f"{r.licence or '-':12}  {r.last_day or '-':10}  {r.trips or 0:>8}  "
+        f"{'*' if r.shares_dataset else ' '} {r.label}"
+    )
+
+
 def _main() -> int:
     import argparse
     import json
@@ -884,13 +925,7 @@ def _main() -> int:
     result = generate(options, french_catalogue=catalogue)
     if args.rows:
         for r in result.rows:
-            what = "kept" if r.kept else f"skipped ({r.reason})"
-            what += f", backup of {r.backup_for}" if r.backup_for else ""
-            print(
-                f"{r.country}  {r.format:5}  {what:44}  {'+'.join(r.groups) or '?':22}  "
-                f"{r.licence or '-':12}  {r.last_day or '-':10}  {r.trips or 0:>8}  "
-                f"{'*' if r.shares_dataset else ' '} {r.label}"
-            )
+            print(_row_line(r))
     print(json.dumps(result.totals(), indent=2, ensure_ascii=False))
     return 0
 

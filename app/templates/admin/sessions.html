@@ -2737,8 +2737,10 @@ async function addGeneratedFeeds(sid, btn) {
     renderGeneratedList(sid, body);
     const warnings = (body.warnings || []).join(' ');
     const madeBackup = (body.made_backup || []).length;
+    const backupNote = madeBackup ? ` ${madeBackup} provider(s) of this session are now backups.` : '';
+    const warningNote = warnings ? ' ' + warnings : '';
     showToast(body.added.length ? 'success' : 'error',
-      `Added ${body.added.length} provider(s).${madeBackup ? ` ${madeBackup} provider(s) of this session are now backups.` : ''}${warnings ? ' ' + warnings : ''} Next: Refresh providers.`);
+      `Added ${body.added.length} provider(s).${backupNote}${warningNote} Next: Refresh providers.`);
   } catch (err) {
     showToast('error', String(err));
   } finally {

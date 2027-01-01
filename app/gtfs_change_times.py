@@ -186,6 +186,27 @@ def _usual_minutes(of_station: int | None, stop: SncfStop | None, sncf: SncfTime
     return UNPUBLISHED_MINUTES
 
 
+def _write_down(
+    found: ChangePlan,
+    stop: str,
+    minutes: int,
+    engine_default: int,
+    *,
+    inherited: bool,
+    from_sncf: bool,
+) -> None:
+    """What `stop` gets in the plan: its own time when over MOTIS's two
+    minutes; else those two minutes, in writing only when the build's default
+    is longer (the stop is left short on purpose)."""
+    if minutes > ENGINE_DEFAULT_MINUTES:
+        found.own[stop] = minutes
+        found.inherited += inherited
+        found.sncf_stops += from_sncf
+    elif engine_default > ENGINE_DEFAULT_MINUTES:
+        found.own[stop] = ENGINE_DEFAULT_MINUTES
+        found.kept_short += 1
+
+
 def plan(
     zin: zipfile.ZipFile,
     folder: str = "",
@@ -208,15 +229,14 @@ def plan(
             of_sncf[stop] = sncf_stop
         minutes = _usual_minutes(of_station, sncf_stop, sncf)
         minutes = min(minutes, shortest.get(stop, minutes))
-        if minutes > ENGINE_DEFAULT_MINUTES:
-            found.own[stop] = minutes
-            found.inherited += of_station is not None
-            found.sncf_stops += sncf is not None and sncf_stop is not None
-        elif engine_default > ENGINE_DEFAULT_MINUTES:
-            # Left to MOTIS's two minutes on purpose: in writing, since the
-            # build's default is longer.
-            found.own[stop] = ENGINE_DEFAULT_MINUTES
-            found.kept_short += 1
+        _write_down(
+            found,
+            stop,
+            minutes,
+            engine_default,
+            inherited=of_station is not None,
+            from_sncf=sncf is not None and sncf_stop is not None,
+        )
     found.asks_sncf = bool(of_sncf)
     if sncf is not None:
         found.between = _between(of_sncf, found, sncf)

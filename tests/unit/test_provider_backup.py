@@ -40,8 +40,9 @@ def test_no_backup_link_is_the_usual_provider(value: object) -> None:
 
 @pytest.mark.parametrize("value", ["GTFS", "not an id!", 12.5])
 def test_a_backup_link_must_name_another_provider(value: object) -> None:
+    providers = (_provider("NETEX", "netex_fr"), _provider("GTFS", backup_for=value))
     with pytest.raises(ValueError, match="backup_for"):
-        _normalised(_provider("NETEX", "netex_fr"), _provider("GTFS", backup_for=value))
+        _normalised(*providers)
 
 
 def test_a_backup_whose_other_provider_is_gone_is_a_provider_again() -> None:
