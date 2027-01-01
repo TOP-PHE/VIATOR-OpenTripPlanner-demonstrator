@@ -263,10 +263,9 @@ of different feeds with the same number of stops, each stop linked by MOTIS to t
 same rank, the same first departure minute, times differing in all by less than one minute a stop,
 and a common day, run once on their common days; a trip only one feed carries is kept (nigiri
 0a08a1c, `loader/merge_duplicates.cc`). So the first France + Switzerland build loads **every**
-feed, the regional aggregates and the feeds marked "to review" included, with this choice on. Not
-measured: how many trips it merges, and how many stay double because the two feeds place a stop too
-far apart for MOTIS to link. The network-by-network comparison of step 2 is needed only if that
-second number is large.
+feed, the regional aggregates and the feeds marked "to review" included, with this choice on.
+Measured since: many trips stay double, none of it visible in a search (§5, "Trips given twice").
+The network-by-network comparison of step 2 is not needed for the searches.
 
 A choice MOTIS would refuse (`config::verify`: walks without street routing, shapes off while
 routed shapes are asked) is left out and the log says why. The Sessions page shows the four as tick
@@ -439,6 +438,43 @@ hours, five journeys):
 A journey goes from one country's feed to the next. Two of the three answers took more than 10 s,
 the default time the Journey page gives a search (`FANOUT_TIMEOUT_MS`), and the page asks for more
 (six hours, twelve journeys): a session of this size needs a higher value.
+
+### Trips given twice, 2027-01-01
+
+Measured on the live engine (France + Switzerland + Germany, MOTIS 2.11.2, merging of duplicate
+trips on) with `scripts/measure_double_trips.py`: departures of Tuesday 12 January 2027, 7:00 to
+9:00, within 120 m of stops drawn at random. Two feeds give the same departure when they are a
+minute apart at most and end at the same place.
+
+| Stops drawn from | Stops | Departures | Given twice |
+|---|---|---|---|
+| The 7 regional aggregates | 300 | 3,551 | 27.1 % |
+| Other French feeds | 300 | 4,893 | 8.2 % |
+| Switzerland | 100 | 1,924 | 0.3 % |
+| Germany | 100 | 1,263 | 0.1 % |
+
+**No search showed one.** 68 short local searches gave 465 journeys, none repeated with the trips of
+another feed. Two journeys with the same times and the same number of changes count as one for
+MOTIS. What doubles cost is memory, and a board of departures would show them: VIATOR has none.
+
+Why MOTIS kept both, on 120 of them: nothing missing for 80, not the same number of stops for 21, a
+stop placed more than 100 m apart for 16, times that differ along the way for 3.
+
+The 80 come from a flaw of MOTIS. At a minute when several trips of a line leave, on different days,
+it compares the first of one feed with the first of the other, the second with the second, and
+skips the other pairs (nigiri 0a08a1c, `find_duplicates`). Its method replayed on the real files,
+for the 12 January:
+
+| Network, files | Doubles | Left by MOTIS | Left when every trip of a minute is compared |
+|---|---|---|---|
+| Tours, 80694 and 83521 | 2,053 | 2,050 | 0 |
+| Thonon, 82178 and 84108 | 643 | 152 | 0 |
+| Quimper, 83408 and 81559 | 782 | 42 | 0 |
+
+MOTIS has rewritten this part (nigiri, December 2026): it compares every trip close in time and
+accepts stops 600 m apart. No release has it yet, 2.11.4 of October 2026 being the last. So nothing
+changes in VIATOR for now. With the first release that has it: raise the version
+(`app/engine_versions.py`), rebuild, and run the script again with the same options.
 
 ### Repairs the feeds needed
 
