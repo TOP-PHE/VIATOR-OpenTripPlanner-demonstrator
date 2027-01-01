@@ -51,6 +51,7 @@ from typing import Any
 from . import gtfs_change_times
 
 # The session config key.
+_UTF8 = "utf-8"
 MOTIS_IMPORT = "motis_import"
 # MOTIS's key for the time to change at a stop whose feed gives it none.
 CHANGE_KEY = "default_transfer_time"
@@ -130,13 +131,13 @@ def set_change_minutes(config_yml: Path, minutes: int) -> list[str]:
     when it is not MOTIS's own two minutes; the notes for the job log."""
     if minutes == gtfs_change_times.ENGINE_DEFAULT_MINUTES:
         return []
-    doc = _Document(config_yml.read_text(encoding="utf-8"))
+    doc = _Document(config_yml.read_text(encoding=_UTF8))
     if doc.timetable_at is None:
         return [f"motis: {CHANGE_KEY} not written (the configuration has no timetable)"]
     doc.set_in_timetable(CHANGE_KEY, minutes)
     # `config_yml` is the build's own staging file, as in `apply`.
     # pythonsecurity:S2083 suppressed.
-    config_yml.write_text(doc.text(), encoding="utf-8")  # NOSONAR
+    config_yml.write_text(doc.text(), encoding=_UTF8)  # NOSONAR
     return [
         f"motis: {minutes} min to change at a stop whose feed gives no time "
         f"(timetable.{CHANGE_KEY}): MOTIS reads none in a NeTEx feed. The GTFS stops "
@@ -244,9 +245,9 @@ def apply(config_yml: Path, settings: dict[str, bool]) -> list[str]:
     for the job log. With no setting the file is not touched."""
     if not settings:
         return []
-    text, notes = rewrite(config_yml.read_text(encoding="utf-8"), settings)
+    text, notes = rewrite(config_yml.read_text(encoding=_UTF8), settings)
     # `config_yml` is the build's own staging file (see
     # `worker._strip_tiles_block`): a validated session id and a timestamp.
     # pythonsecurity:S2083 suppressed.
-    config_yml.write_text(text, encoding="utf-8")  # NOSONAR
+    config_yml.write_text(text, encoding=_UTF8)  # NOSONAR
     return notes

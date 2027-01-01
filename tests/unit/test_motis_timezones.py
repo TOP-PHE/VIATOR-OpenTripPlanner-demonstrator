@@ -69,11 +69,17 @@ def test_only_netex_providers_with_a_known_country_get_a_zone() -> None:
             _provider("X", "netex_epip", "ZZ"),
             # A derived provider's file is GTFS whatever it declares.
             _provider("CB", "netex_epip", "DE", source="cross_border_filter"),
-            {"id": "BAD", "country_iso": "AT", "timetable": {"format": "netex_fr"}},
+            # The French profile is NeTEx like the others (a MOTIS session's NeTEx-first provider).
+            _provider("TDG1", "netex_fr", "FR"),
+            {"id": "BAD", "country_iso": "AT", "timetable": {"format": "netex_xx"}},
             {"country_iso": "AT", "timetable": {"format": "netex_epip"}},
         ]
     )
-    assert zones == {"obb.zip": "Europe/Vienna", "entur.zip": "Europe/Oslo"}
+    assert zones == {
+        "obb.zip": "Europe/Vienna",
+        "entur.zip": "Europe/Oslo",
+        "tdg1.zip": "Europe/Paris",
+    }
 
 
 # ── config.yml ──────────────────────────────────────────────────────

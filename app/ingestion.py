@@ -70,11 +70,12 @@ STAGE_INTO_OTP_INBOX: dict[str, str] = {
 # staged_filename=)`. The entrypoint reads zips by glob from `gtfs/*.zip`
 # regardless of name, and the build-config generator derives feedId from the
 # stem.
+_NETEX_DEFAULT_FILENAME = "netex.zip"
 STAGE_INTO_OTP_INBOX_FILENAME: dict[str, str] = {
     "GTFS": "gtfs.zip",
-    "NeTEx-Nordic": "netex.zip",
-    "NeTEx-EPIP": "netex.zip",
-    FRENCH_NETEX_KIND: "netex.zip",
+    "NeTEx-Nordic": _NETEX_DEFAULT_FILENAME,
+    "NeTEx-EPIP": _NETEX_DEFAULT_FILENAME,
+    FRENCH_NETEX_KIND: _NETEX_DEFAULT_FILENAME,
     "OSM-PBF": "osm.pbf",
 }
 

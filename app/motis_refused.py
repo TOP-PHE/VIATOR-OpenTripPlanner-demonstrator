@@ -36,6 +36,7 @@ from typing import Any
 
 log = logging.getLogger(__name__)
 
+_UTF8 = "utf-8"
 MAX_REFUSED = 25
 
 _REASON_MAX_CHARS = 200
@@ -122,7 +123,7 @@ def _name(line: str) -> str:
 def _write(config_yml: Path, lines: list[str]) -> None:
     # `config_yml` is the build's own staging file (a validated session id and
     # a timestamp), as in `motis_timezones`. pythonsecurity:S2083 suppressed.
-    config_yml.write_text("".join(lines), encoding="utf-8")  # NOSONAR
+    config_yml.write_text("".join(lines), encoding=_UTF8)  # NOSONAR
 
 
 def drop_dataset(config_yml: Path, path: str) -> str | None:
@@ -130,7 +131,7 @@ def drop_dataset(config_yml: Path, path: str) -> str | None:
     line and every line of its block. Returns the dataset's name, or None,
     changing nothing, when no dataset has that path or it is the only one
     (an import with no timetable is not what the operator asked for)."""
-    lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = config_yml.read_text(encoding=_UTF8).splitlines(keepends=True)
     paths = _path_lines(lines)
     at = next((i for i, p in paths if p == path), None)
     if at is None or len(paths) < 2:
@@ -149,7 +150,7 @@ def take_out(config_yml: Path, paths: Iterable[str]) -> dict[str, str]:
     and the file's last dataset is never removed."""
     taken: dict[str, str] = {}
     for path in paths:
-        lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+        lines = config_yml.read_text(encoding=_UTF8).splitlines(keepends=True)
         listed = _path_lines(lines)
         at = next((i for i, p in listed if p == path), None)
         span = _block(lines, at) if at is not None and len(listed) > 1 else None
@@ -165,7 +166,7 @@ def put_in_place(config_yml: Path, path: str, block: str) -> str | None:
     """Replace the dataset whose `path:` is `path` with `block`, another
     dataset's lines. Returns the replaced dataset's name, or None, changing
     nothing, when no dataset has that path."""
-    lines = config_yml.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = config_yml.read_text(encoding=_UTF8).splitlines(keepends=True)
     at = next((i for i, p in _path_lines(lines) if p == path), None)
     span = _block(lines, at) if at is not None else None
     if span is None or not block.strip():

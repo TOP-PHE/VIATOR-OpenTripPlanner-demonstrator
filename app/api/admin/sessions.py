@@ -352,8 +352,7 @@ def patch_session(
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             _refuse_new_derived_formats(providers, s.config or {})
-            if problem := ingestion.motis_only_problem(providers, s.engine):
-                raise HTTPException(400, problem)
+            _refuse_motis_only(providers, s.engine)
             # Country-gate: every provider that declares country_iso=X must
             # have at least one master_stations row with country_iso=X, or X
             # must be a country the station module serves (D-R12 B; asked
@@ -425,6 +424,13 @@ def patch_session(
         # A provider removed from the session shows no station module status.
         station_extract_upload.forget_outcomes_except(sid, _provider_ids(s.config or {}))
     return SessionResponse.from_orm_session(s)
+
+
+def _refuse_motis_only(providers: list[dict[str, Any]], engine: str | None) -> None:
+    """400 when a session that is not MOTIS is given what only a MOTIS build
+    reads: a backup link, or the French NeTEx profile."""
+    if problem := ingestion.motis_only_problem(providers, engine):
+        raise HTTPException(400, problem)
 
 
 def _refuse_new_derived_formats(providers: list[dict[str, Any]], stored: dict[str, Any]) -> None:
@@ -3198,8 +3204,7 @@ async def _add_generated(
         providers_canon = ingestion.normalize_providers(new_config)
     except ValueError as exc:
         raise HTTPException(400, f"Generated providers failed validation: {exc}") from exc
-    if problem := ingestion.motis_only_problem(providers_canon, s.engine):
-        raise HTTPException(400, problem)
+    _refuse_motis_only(providers_canon, s.engine)
     country_warning = await _import_country_warning(db, s, providers_canon)
     sources["providers"] = providers_canon
     staleness.mark_sources_changed(new_config)

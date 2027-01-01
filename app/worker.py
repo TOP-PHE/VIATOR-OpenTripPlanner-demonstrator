@@ -1653,6 +1653,8 @@ def run_build(
 # deploy path only pulls web/worker; see that module's docstring. The build
 # version can be split from the serve one to try a candidate (VIATOR_MOTIS_BUILD_VERSION).
 _MOTIS_IMAGE = engine_versions.MOTIS_BUILD_IMAGE
+# The MOTIS program inside that image.
+_MOTIS_PROGRAM = "/motis"
 
 
 # Separator the rebuild-log emits between captured stdout and stderr from
@@ -1811,6 +1813,17 @@ def _strip_tiles_block(config_yml: Path) -> None:
     # `strftime`-formatted timestamp. Sonar's taint analysis can't follow
     # this validation chain — pythonsecurity:S2083 suppressed on next line.
     config_yml.write_text("".join(out), encoding="utf-8")  # NOSONAR
+
+
+def _motis_change_notes(sid: str, config_yml: Path, inbox_root: Path) -> list[str]:
+    """Writes the build's time to change into `config.yml` (4 minutes when the
+    inbox holds a NeTEx file) and gives the notes for the job log. Never raises:
+    a build does not fail over this."""
+    try:
+        return motis_config.set_change_minutes(config_yml, motis_config.change_minutes(inbox_root))
+    except Exception as exc:
+        log.warning("MOTIS time to change not written for %s (%s)", sid, type(exc).__name__)
+        return [f"motis: time to change not written ({type(exc).__name__})"]
 
 
 def run_build_motis(
@@ -1974,7 +1987,7 @@ def run_build_motis(
         config_cmd = [
             *common_cmd,
             _MOTIS_IMAGE,
-            "/motis",
+            _MOTIS_PROGRAM,
             "config",
             in_container_pbf,
             *in_container_timetables,
@@ -2036,13 +2049,7 @@ def run_build_motis(
             log.warning("MOTIS settings not written for %s (%s)", sid, type(exc).__name__)
             setting_notes = [f"motis setting: not written ({type(exc).__name__})"]
         # Four minutes at a NeTEx stop, whose times MOTIS does not read.
-        try:
-            change_notes = motis_config.set_change_minutes(
-                config_yml, motis_config.change_minutes(inbox_root)
-            )
-        except Exception as exc:  # never fail the build over this
-            log.warning("MOTIS time to change not written for %s (%s)", sid, type(exc).__name__)
-            change_notes = [f"motis: time to change not written ({type(exc).__name__})"]
+        change_notes = _motis_change_notes(sid, config_yml, inbox_root)
         # `motis config` wrote a dataset for every file; those this build does
         # not read leave config.yml here, the backups kept for a refusal. A
         # small NeTEx file is first tried alone, where a refusal costs seconds.
@@ -2067,7 +2074,7 @@ def run_build_motis(
         import_cmd = [
             *common_cmd,
             _MOTIS_IMAGE,
-            "/motis",
+            _MOTIS_PROGRAM,
             "import",
             "--data",
             in_container_data,
@@ -2335,7 +2342,7 @@ class _MotisBackups:
         # `common_cmd` ends with the build's working directory: the trial's own here.
         if common_cmd[-2:-1] != ["-w"]:
             raise ValueError("the build command no longer ends with its working directory")
-        base = [*common_cmd[:-1], in_container_folder, _MOTIS_IMAGE, "/motis"]
+        base = [*common_cmd[:-1], in_container_folder, _MOTIS_IMAGE, _MOTIS_PROGRAM]
         try:
             # Constants and names from the filesystem, as the build's own commands.
             config = subprocess.run(  # noqa: S603
