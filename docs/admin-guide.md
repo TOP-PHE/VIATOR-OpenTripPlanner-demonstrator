@@ -3260,10 +3260,28 @@ the backup only when it cannot use the NeTEx one. Other engines would read both 
 the French NeTEx format are refused on a session that is not MOTIS.
 
 **To set it up**: Sessions, the session, "Generate providers from the NAPs". Tick the countries and
-modes, tick **NeTEx first, GTFS as backup**, choose a saved credential for a country whose portal
-asks for an account, "Show the list", "Add the ticked feeds". Then "Refresh providers" and Rebuild.
+modes, tick **NeTEx first, GTFS as backup**, choose a saved credential for each account a portal
+asks for (below), "Show the list", "Add the ticked feeds". Then "Refresh providers" and Rebuild.
 Nothing is removed from the session: a GTFS provider it already has stays, marked "backup of …" on
 its card.
+
+**Accounts.** The row "Accounts" has one picker per account a portal asks for, named by its key;
+the pointer on a name says what it opens. A picker counts only when its country is ticked.
+
+| Picker | What to choose |
+|---|---|
+| `AT` | The login of Austria's mobility data portal: one credential opens every Austrian file |
+| `SE-NETEX` | The key of Trafiklab's data set **NeTEx Sweden Static data** |
+| `SE-GTFS` | The key of Trafiklab's data set **GTFS Sweden 3 Static data** |
+
+Sweden's two files are published by Samtrafiken, whose portal Trafiklab gives **one key per data
+set**: the key of one is refused on the file of the other. In a Trafiklab project, "Add API key to
+project" for each of the two data sets named above, as the project's list names them; "NeTEx
+Regional Static data" (one file per operator) and "GTFS Sverige 2" (the older national GTFS) are
+other data sets, whose keys open neither file. Save each key at `/credentials` as a credential of
+type `query` with the parameter name `key`. At the portal's first level a key allows 50 downloads a
+month of the NeTEx file and 65 of the GTFS one, and a refresh asks for each file once; "Upgrade
+quota" on the key is free. Read in Trafiklab's documentation on 2027-01-02, not tried with a key.
 
 | In the list | Meaning |
 |---|---|
@@ -3271,7 +3289,7 @@ its card.
 | `backup of <id>` | A GTFS file added as the backup of that provider |
 | `already in session; it becomes the backup of <id> when that one is added` | A GTFS provider the session has; it is linked only if the NeTEx row stays ticked |
 | `several files` | The dataset holds several files of one format: they cannot be paired, the NeTEx ones are left out |
-| `⚠ needs an account` | No credential was chosen for its country: choose one above the list, or on the provider afterwards |
+| `⚠ needs an account` | No credential was chosen for its account: choose one above the list, or on the provider afterwards |
 
 **What the job log says** (all near its end):
 

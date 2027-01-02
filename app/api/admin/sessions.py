@@ -2947,13 +2947,22 @@ _NETEX_FIRST_REFUSED = (
 )
 
 
+class GenerateAccount(BaseModel):
+    """What a saved credential can be chosen for: a portal's login, or the key
+    of one data set where the portal gives a key for each."""
+
+    key: str
+    country: str
+    label: str
+
+
 class GenerateProvidersOptions(BaseModel):
     countries: list[str]
     groups: list[str]
     # "NeTEx first, GTFS as backup" can be asked for: a MOTIS session.
     netex_first: bool = False
-    # Country -> the portal that gives its files to an account only.
-    accounts: dict[str, str] = Field(default_factory=dict)
+    # The accounts the portals ask for; a request names one by its key.
+    accounts: list[GenerateAccount] = Field(default_factory=list)
 
 
 class GenerateProvidersBody(BaseModel):
@@ -2989,7 +2998,10 @@ class GenerateProvidersBody(BaseModel):
     credentials: dict[str, str] | None = Field(
         default=None,
         max_length=20,
-        description="A saved credential per country, for a portal that asks for an account.",
+        description=(
+            "A saved credential per account of the options (`accounts[].key`), for the "
+            "portals that ask for one."
+        ),
     )
 
 
@@ -3066,7 +3078,7 @@ def generate_providers_options(
         countries=list(nap_provider_list.covered_countries()),
         groups=list(modes.ALL_GROUPS),
         netex_first=s.engine == _NETEX_FIRST_ENGINE,
-        accounts=nap_provider_list.accounts_by_country(),
+        accounts=[GenerateAccount(**a) for a in nap_provider_list.accounts()],
     )
 
 

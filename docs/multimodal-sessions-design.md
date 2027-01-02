@@ -635,8 +635,8 @@ MOTIS session, lists a timetable published in both formats twice: its NeTEx file
 its GTFS file as the backup. A GTFS provider the session already has becomes the backup of the
 NeTEx one added beside it. A dataset with several files of one format cannot be paired: its NeTEx
 files are left out ("several files"). The list covers ten countries (AT, BE, CH, DE, DK, FR, LU,
-NL, NO, SE); for a portal that asks for an account (Austria, Sweden) a saved credential is chosen
-per country.
+NL, NO, SE); for a portal that asks for an account a saved credential is chosen per account: one
+for Austria's portal, one per data set for Sweden, whose portal Trafiklab gives a key for each.
 
 Measured with the generator on the French catalogue of 2026-12-24, nothing downloaded:
 

@@ -159,8 +159,9 @@ def test_summary_sentence() -> None:
 
 # A fake panel: the tick boxes the functions read, and the places they write.
 _PAGE = """
-function box(cls, value, checked, review, country) {
-  return {cls, value, checked, dataset: {...(review ? {review: '1'} : {}), ...(country ? {country} : {})}};
+function box(cls, value, checked, review, country, account) {
+  return {cls, value, checked, dataset: {...(review ? {review: '1'} : {}),
+    ...(country ? {country} : {}), ...(account ? {account} : {})}};
 }
 const boxes = %(boxes)s.map(b => box(...b));
 const flags = {'gen-aggregates': {checked: %(aggregates)s}, 'gen-expired': {checked: false},
@@ -226,19 +227,54 @@ def test_request_with_netex_first_and_the_accounts_of_the_ticked_countries() -> 
         ["gen-country", "SE", True, False],
         ["gen-country", "AT", False, False],
         ["gen-mode", "rail", True, False],
-        # The account pickers: a value chosen for Sweden and for Austria, none for Norway.
-        ["gen-cred", "cred-se", False, False, "SE"],
-        ["gen-cred", "cred-at", False, False, "AT"],
-        ["gen-cred", "", False, False, "NO"],
+        # The account pickers: Sweden's NeTEx key and Austria's login chosen,
+        # Sweden's GTFS key left on "none".
+        ["gen-cred", "cred-se-netex", False, False, "SE", "SE-NETEX"],
+        ["gen-cred", "", False, False, "SE", "SE-GTFS"],
+        ["gen-cred", "cred-at", False, False, "AT", "AT"],
     ]
     script = "process.stdout.write(JSON.stringify(genRequest('s1')));"
     request = _node(_page(boxes, netex=True) + script)
     assert request["prefer_netex"] is True
-    # Austria is not ticked: its account is not sent.
-    assert request["credentials"] == {"SE": "cred-se"}
+    # Named by account, not by country. Austria is not ticked: its account is
+    # not sent; neither is a picker left on "none".
+    assert request["credentials"] == {"SE-NETEX": "cred-se-netex"}
     # On a session that is not MOTIS the row is hidden, and the box counts for nothing.
     hidden = _node(_page(boxes, netex=True, netex_hidden=True) + script)
     assert hidden["prefer_netex"] is False
+
+
+_SHOW_ACCOUNTS = """
+async function loadCredentialList() { return [{id: 'c"1', label: 'Key <one>'}]; }
+function credentialOptionLabel(c) { return c.label; }
+const row = {hidden: true, innerHTML: ''};
+genShowAccounts({querySelector: () => row}, %s).then(
+  () => process.stdout.write(JSON.stringify(row)));
+"""
+
+
+def test_one_picker_per_account_carrying_its_key_and_its_country() -> None:
+    accounts = [
+        {"key": "AT", "country": "AT", "label": "Austria's portal"},
+        {"key": "SE-NETEX", "country": "SE", "label": 'Trafiklab: the key of "NeTEx Sweden"'},
+        {"key": "SE-GTFS", "country": "SE", "label": "Trafiklab: the key of GTFS Sweden 3"},
+    ]
+    row = _node(_SHOW_ACCOUNTS % json.dumps(accounts))
+    assert row["hidden"] is False
+    html = row["innerHTML"]
+    assert html.count('class="gen-cred"') == 3
+    for key, country in (("AT", "AT"), ("SE-NETEX", "SE"), ("SE-GTFS", "SE")):
+        assert f'data-account="{key}" data-country="{country}"' in html
+    # What each one opens is the label's title; text is written as text.
+    assert 'title="Trafiklab: the key of &quot;NeTEx Sweden&quot;"' in html
+    assert 'value="c&quot;1"' in html
+    assert "Key &lt;one&gt;" in html
+    assert "<one>" not in html
+
+
+def test_no_account_to_choose_hides_the_row() -> None:
+    row = _node(_SHOW_ACCOUNTS % "[]")
+    assert row == {"hidden": True, "innerHTML": ""}
 
 
 def test_a_row_says_its_format_what_it_backs_up_and_the_account_it_needs() -> None:

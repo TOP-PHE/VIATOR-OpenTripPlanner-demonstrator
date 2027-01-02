@@ -165,9 +165,14 @@ def test_options(client: TestClient, admin: dict[str, str], session: str) -> Non
     assert body["groups"] == ["rail", "urban", "bus", "ferry", "lift", "air", "other"]
     # The session's engine is OTP: it would read both files of a timetable.
     assert body["netex_first"] is False
-    # The portals that give their files to an account only, by country.
-    assert sorted(body["accounts"]) == ["AT", "SE"]
-    assert all(isinstance(portal, str) and portal for portal in body["accounts"].values())
+    # What a saved credential can be chosen for: the login of Austria's portal,
+    # and one key per data set of Sweden's.
+    assert [(a["key"], a["country"]) for a in body["accounts"]] == [
+        ("AT", "AT"),
+        ("SE-NETEX", "SE"),
+        ("SE-GTFS", "SE"),
+    ]
+    assert all(isinstance(a["label"], str) and a["label"] for a in body["accounts"])
 
 
 def test_routes_need_a_platform_admin(client: TestClient, session: str) -> None:
@@ -465,7 +470,19 @@ def test_an_account_for_a_country_that_is_not_asked_for_is_refused(
     r = client.post(
         _MOTIS_URL,
         headers=admin,
-        json={"countries": ["FR"], "credentials": {"SE": "some-credential"}},
+        json={"countries": ["FR"], "credentials": {"SE-NETEX": "some-credential"}},
+    )
+    assert r.status_code == 400, r.text
+    assert "credentials" in r.json()["detail"]
+
+
+def test_a_country_s_code_is_refused_where_the_portal_gives_a_key_per_data_set(
+    client: TestClient, admin: dict[str, str], motis_session: str
+) -> None:
+    r = client.post(
+        _MOTIS_URL,
+        headers=admin,
+        json={"countries": ["SE"], "credentials": {"SE": "some-credential"}},
     )
     assert r.status_code == 400, r.text
     assert "credentials" in r.json()["detail"]
