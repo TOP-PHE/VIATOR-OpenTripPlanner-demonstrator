@@ -74,6 +74,16 @@ NETEX: Final = "NeTEx"
 
 
 @dataclass(frozen=True)
+class Account:
+    """What a portal asks for before it gives a file. One saved credential
+    opens every feed that names the same account: a portal's login (Austria),
+    or the key of one data set where the portal gives a key for each (Sweden)."""
+
+    key: str  # how a request names it: "AT", "SE-NETEX"
+    label: str  # what to choose, as the page says it
+
+
+@dataclass(frozen=True)
 class Feed:
     """One published file of a country outside France."""
 
@@ -83,13 +93,18 @@ class Feed:
     timetable: Mapping[str, Any]  # its source: {"source": "nap", "resolver": …} or a url
     # The id of the same timetable in the other format, when both are published.
     twin: str | None = None
-    # The portal that gives the file only to an account, None when it is public.
-    account: str | None = None
+    # What its portal asks for before it gives the file, None when it is public.
+    account: Account | None = None
     groups: tuple[str, ...] = modes.ALL_GROUPS
 
     @property
     def is_netex(self) -> bool:
         return self.format != "gtfs"
+
+    @property
+    def asks(self) -> str | None:
+        """What its portal asks for, in words; None when the file is public."""
+        return self.account.label if self.account else None
 
 
 def _nap(resolver: dict[str, Any]) -> dict[str, Any]:
@@ -104,8 +119,15 @@ def _permalink(url: str) -> dict[str, Any]:
     return _nap({"type": "permalink", "url": url})
 
 
-_AT_ACCOUNT: Final = "Austria's mobility data portal (data.mobilitaetsverbuende.at)"
-_SE_ACCOUNT: Final = "Trafiklab (a key, sent as the query parameter `key`)"
+_AT_ACCOUNT: Final = Account("AT", "Austria's mobility data portal (data.mobilitaetsverbuende.at)")
+# Trafiklab, Samtrafiken's portal, gives one key per data set: the key of one is
+# refused on the file of another ("Key does not have access to file"). Read in
+# its documentation and its support forum on 2027-01-02; not tried with a key.
+# The data sets are named as a Trafiklab project lists them: "NeTEx Regional
+# Static data" (a file per operator) and "GTFS Sverige 2" are other data sets.
+_SE_KEY: Final = 'Trafiklab: the key of its data set "{}", sent as the query parameter `key`'
+_SE_NETEX_KEY: Final = Account("SE-NETEX", _SE_KEY.format("NeTEx Sweden Static data"))
+_SE_GTFS_KEY: Final = Account("SE-GTFS", _SE_KEY.format("GTFS Sweden 3 Static data"))
 _RAIL: Final = (modes.GROUP_RAIL,)
 
 
@@ -156,7 +178,7 @@ _LOCAL: Final = tuple(g for g in modes.ALL_GROUPS if g not in (modes.GROUP_RAIL,
 
 # The sources were probed on 2027-01-01 (address, size, whether an account is
 # asked); what each file holds was not opened. A file in both formats names its
-# twin. Sweden's two files answer 403 without a Trafiklab key.
+# twin. Sweden's two files answer 403 without a Trafiklab key, and each has its own.
 NATIONAL_FEEDS: Final[dict[str, tuple[Feed, ...]]] = {
     "AT": (
         *_austria("RAIL", "railways", 67, 66, _RAIL),
@@ -295,7 +317,7 @@ NATIONAL_FEEDS: Final[dict[str, tuple[Feed, ...]]] = {
             "netex_nordic",
             _url("https://opendata.samtrafiken.se/netex-sweden/sweden.zip"),
             twin="SEGTFS",
-            account=_SE_ACCOUNT,
+            account=_SE_NETEX_KEY,
         ),
         Feed(
             "SEGTFS",
@@ -303,7 +325,7 @@ NATIONAL_FEEDS: Final[dict[str, tuple[Feed, ...]]] = {
             "gtfs",
             _url("https://opendata.samtrafiken.se/gtfs-sweden/sweden.zip"),
             twin="SENETEX",
-            account=_SE_ACCOUNT,
+            account=_SE_GTFS_KEY,
         ),
     ),
 }
@@ -330,8 +352,8 @@ class Options:
     # Where a timetable is published in both formats: the NeTEx file is the
     # provider and the GTFS one its backup. False: the GTFS file alone.
     prefer_netex: bool = False
-    # A saved credential per country, for the feeds of a portal that asks for
-    # an account (`Feed.account`): {"AT": "<credential id>"}.
+    # A saved credential per account (`Account.key`), for the feeds whose
+    # portal asks for one: {"AT": "<credential id>", "SE-NETEX": "<another>"}.
     credentials: Mapping[str, str] = field(default_factory=dict)
 
 
@@ -410,7 +432,12 @@ class ProviderList:
             "kept_by_format": dict(sorted(Counter(r.format for r in kept).items())),
             "backups_kept": sum(1 for r in kept if r.backup_for),
             "made_backup_in_session": len(self.links),
-            "kept_needing_an_account": sum(1 for r in kept if r.account),
+            # Those with no credential chosen yet: the rows that say so.
+            "kept_needing_an_account": sum(
+                1
+                for r in kept
+                if r.account and not (r.provider or {}).get("timetable_credential_id")
+            ),
             "skipped_by_reason": dict(
                 sorted(Counter(r.reason or "" for r in self.rows if not r.kept).items())
             ),
@@ -664,7 +691,7 @@ def _national_provider(country: str, feed: Feed, options: Options) -> dict[str, 
         "country_iso": country,
         "timetable": timetable,
     }
-    credential = options.credentials.get(country) if feed.account else None
+    credential = options.credentials.get(feed.account.key) if feed.account else None
     if credential:
         provider["timetable_credential_id"] = credential
     return provider
@@ -691,7 +718,7 @@ def _national_row(country: str, feed: Feed, backup_for: str | None, options: Opt
             label=feed.label,
             groups=feed.groups,
             format=word,
-            account=feed.account,
+            account=feed.asks,
         )
     provider = _national_provider(country, feed, options)
     if backup_for:
@@ -706,7 +733,7 @@ def _national_row(country: str, feed: Feed, backup_for: str | None, options: Opt
         format=word,
         feed_id=feed.id,
         backup_for=backup_for,
-        account=feed.account,
+        account=feed.asks,
     )
 
 
@@ -730,28 +757,32 @@ def covered_countries() -> tuple[str, ...]:
     return tuple(sorted({FRANCE, *NATIONAL_FEEDS}))
 
 
-def accounts_by_country() -> dict[str, str]:
-    """The countries with a feed its portal gives to an account only, and
-    that portal."""
-    found: dict[str, str] = {}
+def accounts() -> list[dict[str, str]]:
+    """What a saved credential can be chosen for: each account a feed's portal
+    asks for (its key, its country, what to choose), by country."""
+    found: dict[str, dict[str, str]] = {}
     for country, feeds in sorted(NATIONAL_FEEDS.items()):
         for feed in feeds:
             if feed.account:
-                found.setdefault(country, feed.account)
-    return found
+                found.setdefault(
+                    feed.account.key,
+                    {"key": feed.account.key, "country": country, "label": feed.account.label},
+                )
+    return list(found.values())
 
 
 def check_credentials(value: Mapping[str, str] | None, countries: Iterable[str]) -> dict[str, str]:
-    """An operator's credential per country, kept for the countries asked
-    for. ValueError on a key that is not one of them."""
-    asked = set(countries)
+    """An operator's credential per account (`Account.key`), kept for the
+    accounts of the countries asked for. ValueError on any other key."""
+    wanted = set(countries)
+    asked = {a["key"] for a in accounts() if a["country"] in wanted}
     out: dict[str, str] = {}
-    for country, credential in (value or {}).items():
-        code = str(country).strip().upper()
-        if code not in asked:
-            raise ValueError(f"credentials: {country!r} is not one of the countries asked for")
+    for key, credential in (value or {}).items():
+        name = str(key).strip().upper()
+        if name not in asked:
+            raise ValueError(f"credentials: {key!r} is not an account of the countries asked for")
         if str(credential).strip():
-            out[code] = str(credential).strip()
+            out[name] = str(credential).strip()
     return out
 
 

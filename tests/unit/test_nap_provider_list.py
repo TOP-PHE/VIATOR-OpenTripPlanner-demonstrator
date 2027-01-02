@@ -533,13 +533,20 @@ def test_the_generated_national_feeds_pass_the_session_config_check() -> None:
                 assert by_id[feed.twin].is_netex != feed.is_netex
 
 
-def test_a_feed_given_to_an_account_only_says_so_and_takes_the_country_s_credential() -> None:
-    assert npl.accounts_by_country().keys() == {"AT", "SE"}
-    cred = "3f2b8c1e-0000-4000-8000-000000000001"
-    result = npl.generate(_options(("SE", "NO"), prefer_netex=True, credentials={"SE": cred}))
+_ACCOUNTS = [("AT", "AT"), ("SE-NETEX", "SE"), ("SE-GTFS", "SE")]
+
+
+def test_a_feed_given_to_an_account_only_says_so_and_takes_its_account_s_credential() -> None:
+    assert [(a["key"], a["country"]) for a in npl.accounts()] == _ACCOUNTS
+    assert all(a["label"] for a in npl.accounts())
+    netex = "3f2b8c1e-0000-4000-8000-000000000001"
+    gtfs = "3f2b8c1e-0000-4000-8000-000000000002"
+    chosen = {"SE-NETEX": netex, "SE-GTFS": gtfs}
+    result = npl.generate(_options(("SE", "NO"), prefer_netex=True, credentials=chosen))
     by_id = {p["id"]: p for p in result.providers}
-    assert by_id["SENETEX"]["timetable_credential_id"] == cred
-    assert by_id["SEGTFS"]["timetable_credential_id"] == cred
+    # Trafiklab gives one key per data set: each Swedish file takes its own.
+    assert by_id["SENETEX"]["timetable_credential_id"] == netex
+    assert by_id["SEGTFS"]["timetable_credential_id"] == gtfs
     assert "timetable_credential_id" not in by_id["NONETEX"]
     assert {r.feed_id: bool(r.account) for r in result.rows} == {
         "SENETEX": True,
@@ -547,11 +554,58 @@ def test_a_feed_given_to_an_account_only_says_so_and_takes_the_country_s_credent
         "NONETEX": False,
         "NOGTFS": False,
     }
-    assert result.totals()["kept_needing_an_account"] == 2
+    # Both keys are chosen: no feed is left waiting for one.
+    assert result.totals()["kept_needing_an_account"] == 0
+    none_chosen = npl.generate(_options(("SE", "NO"), prefer_netex=True))
+    assert none_chosen.totals()["kept_needing_an_account"] == 2
+
+
+def test_the_key_of_one_data_set_is_not_given_to_the_other() -> None:
+    only_netex = {"SE-NETEX": "key-of-netex-sweden"}
+    result = npl.generate(_options(("SE",), prefer_netex=True, credentials=only_netex))
+    by_id = {p["id"]: p for p in result.providers}
+    assert by_id["SENETEX"]["timetable_credential_id"] == "key-of-netex-sweden"
+    assert "timetable_credential_id" not in by_id["SEGTFS"]
+    # The backup still waits for its own key, and the summary counts it.
+    assert result.totals()["kept_needing_an_account"] == 1
+
+
+def test_a_portal_s_login_opens_every_feed_of_that_portal() -> None:
+    result = npl.generate(_options(("AT",), prefer_netex=True, credentials={"AT": "login"}))
+    assert len(result.providers) > 2
+    assert {p.get("timetable_credential_id") for p in result.providers} == {"login"}
+
+
+def test_an_account_belongs_to_one_country_and_its_key_starts_with_it() -> None:
+    seen: dict[str, str] = {}
+    for country, feeds in npl.NATIONAL_FEEDS.items():
+        for feed in feeds:
+            if feed.account is None:
+                assert feed.asks is None
+                continue
+            assert seen.setdefault(feed.account.key, country) == country
+            assert feed.account.key == feed.account.key.upper()
+            assert feed.account.key.split("-")[0] == country
+            assert feed.asks == feed.account.label
+    assert sorted(seen) == sorted(key for key, _ in _ACCOUNTS)
 
 
 def test_check_credentials() -> None:
-    assert npl.check_credentials({" se": " abc ", "NO": " "}, ["SE", "NO"]) == {"SE": "abc"}
+    given = {" se-netex": " abc ", "SE-GTFS": " "}
+    assert npl.check_credentials(given, ["SE", "NO"]) == {"SE-NETEX": "abc"}
     assert npl.check_credentials(None, ["SE"]) == {}
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {"AT": "abc"},  # an account of a country that is not asked for
+        {"SE": "abc"},  # a country's code, where the portal gives one key per data set
+        {"NO": "abc"},  # a country whose files are public
+    ],
+)
+def test_check_credentials_refuses_what_is_not_an_account_asked_for(
+    refused: dict[str, str],
+) -> None:
     with pytest.raises(ValueError, match="credentials"):
-        npl.check_credentials({"AT": "abc"}, ["SE"])
+        npl.check_credentials(refused, ["SE", "NO"])

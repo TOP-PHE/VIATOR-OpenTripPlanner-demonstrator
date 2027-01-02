@@ -711,6 +711,8 @@
   /* Automated NAP sources */
   .gen-row { display: flex; flex-wrap: wrap; gap: 0.3rem 1rem; align-items: center; margin: 0.35rem 0; }
   .gen-row label { display: inline-flex; gap: 0.3rem; align-items: center; font-weight: normal; }
+  /* An account's name (SE-NETEX) stays on one line beside its picker. */
+  .gen-row[data-role="gen-accounts"] label { white-space: nowrap; }
   /* contain: the list scrolls inside its own box and never widens the session's row (and the page). */
   .gen-table-wrap { max-height: 26rem; overflow: auto; contain: inline-size; margin-top: 0.5rem; border: 1px solid var(--rail-steel, #ccd); }
   .gen-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
@@ -2563,26 +2565,26 @@ async function loadGenerateOptions(sid) {
     section.querySelector('[data-role="gen-modes"]').innerHTML =
       options.groups.map(g => genTickHTML('gen-mode', g, words.get(g) || g, true)).join(' ');
     section.querySelector('[data-role="gen-netex-row"]').hidden = !options.netex_first;
-    await genShowAccounts(section, options.accounts || {});
+    await genShowAccounts(section, options.accounts || []);
     section.dataset.loaded = '1';
   } catch (err) {
     console.warn('loading the generate options failed', err);
   }
 }
 
-// One credential picker per country whose portal asks for an account. The
-// credential chosen goes on every feed of that portal in the list.
+// One credential picker per account a portal asks for: its login, or the key
+// of one data set where the portal gives a key for each (Sweden). The
+// credential chosen goes on every feed of the list that names that account.
 async function genShowAccounts(section, accounts) {
   const row = section.querySelector('[data-role="gen-accounts"]');
-  const countries = Object.keys(accounts);
-  row.hidden = !countries.length;
-  if (!countries.length) return;
+  row.hidden = !accounts.length;
+  if (!accounts.length) return;
   const creds = await loadCredentialList();
   const options = ['<option value="">— none —</option>']
     .concat(creds.map(c => `<option value="${escAttr(c.id)}">${escHTML(credentialOptionLabel(c))}</option>`)).join('');
-  row.innerHTML = '<strong>Accounts</strong> ' + countries.map(c =>
-    `<label title="${escAttr(accounts[c])}">${escHTML(c)} <select class="gen-cred" data-country="${escAttr(c)}">${options}</select></label>`
-  ).join(' ') + ' <span class="hint">(a saved credential for the portals that ask for an account; manage at <a href="/credentials">/credentials</a>)</span>';
+  row.innerHTML = '<strong>Accounts</strong> ' + accounts.map(a =>
+    `<label title="${escAttr(a.label)}">${escHTML(a.key)} <select class="gen-cred" data-account="${escAttr(a.key)}" data-country="${escAttr(a.country)}">${options}</select></label>`
+  ).join(' ') + ' <span class="hint">(a saved credential for each account a portal asks for: its login, or one key per data set where the portal gives a key for each; hover a name to read which; manage at <a href="/credentials">/credentials</a>)</span>';
 }
 
 function genRequest(sid) {
@@ -2591,7 +2593,7 @@ function genRequest(sid) {
   const countries = ticked('gen-country');
   const credentials = {};
   section.querySelectorAll('select.gen-cred').forEach(sel => {
-    if (sel.value && countries.includes(sel.dataset.country)) credentials[sel.dataset.country] = sel.value;
+    if (sel.value && countries.includes(sel.dataset.country)) credentials[sel.dataset.account] = sel.value;
   });
   return {
     countries,
